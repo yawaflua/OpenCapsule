@@ -40,7 +40,7 @@ ssh "$DEVICE" '
 	set -e
 	chmod 0755 /usr/local/bin/kws.new && mv /usr/local/bin/kws.new /usr/local/bin/kws
 	conf=/etc/conf.d/marusya-agent
-	cmd="MARUSYA_WAKE_COMMAND=/usr/local/bin/kws detect --rate 16000 --sp-threshold 0.2"
+	cmd='MARUSYA_WAKE_COMMAND="/usr/local/bin/kws detect --rate 16000 --sp-threshold 0.2"'
 	if grep -q "^MARUSYA_WAKE_COMMAND=" "$conf"; then
 		sed -i "s#^MARUSYA_WAKE_COMMAND=.*#$cmd#" "$conf"
 	else

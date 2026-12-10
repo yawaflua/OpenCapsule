@@ -35,7 +35,7 @@ DEVICE=root@<speaker-ip> scripts/deploy-kws.sh
 
 This installs `kws` to `/usr/local/bin/kws` and `model.bin` to
 `/etc/capsule/wakeword/model.bin` on the speaker, sets
-`MARUSYA_WAKE_COMMAND=/usr/local/bin/kws detect --rate 16000 --sp-threshold 0.2`
+`MARUSYA_WAKE_COMMAND="/usr/local/bin/kws detect --rate 16000 --sp-threshold 0.2"`
 in `/etc/conf.d/marusya-agent` and restarts the agent. Deploy the fork
 agent **before** enabling the wake command: older agents treat every
 stdout line as a detection, including the `ready` heartbeat.
