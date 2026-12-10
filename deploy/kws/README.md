@@ -47,6 +47,31 @@ It is not committed here; `deploy-kws.sh` looks for it at
 `$CAPSULE_KWS_MODEL`, `./deploy/kws/model.bin`, then
 `~/Code/mini/capsule/kws/model.bin`.
 
+## Panel-managed deployment
+
+Instead of SSH-ing the files over, let the server hand them out (the
+same way it hands out the agent binary):
+
+1. Put the built spotter next to the agent binary the server serves
+   (`-agent_dir`): `kws-linux-arm64` alongside
+   `marusya-agent-linux-arm64`.
+2. In the web panel (Настройки): upload your `model.bin` and tick
+   «Слушать слово на устройстве». The model is stored on the server
+   (`MARUSYA_KWS_MODEL_FILE`, default `/data/kws/model.bin`) and served
+   at `/v1/kws/model`; the binary at `/v1/kws/{arch}`.
+3. Speakers pick the offer up from `Ready` on (re)connect: they
+   download binary+model into `MARUSYA_KWS_DIR`
+   (default `/etc/capsule/wakeword`), verify the model's SHA-256 from
+   the offer, and run the spotter locally. Toggling the checkbox
+   reconnects the speakers so the change applies immediately.
+4. While the toggle is on, the server spotter stays off for every
+   speaker (`serverWake` is gated on it) — idle audio is not streamed.
+
+Server side defaults: `-kws_enabled` / `MARUSYA_KWS_ENABLED=false`,
+`-kws_model_file` / `MARUSYA_KWS_MODEL_FILE=/data/kws/model.bin`.
+The panel toggle overrides the env default and is stored in the
+settings file like the other settings.
+
 ## Turning the server spotter off
 
 With the on-device spotter active the server one is redundant- and
