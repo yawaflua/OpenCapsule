@@ -17,13 +17,17 @@
 //
 // The process receives raw microphone PCM (LINEAR16, 16 kHz, mono) on stdin
 // and must print one line to stdout for every detection, e.g. the detected
-// keyword. This makes any engine usable — openWakeWord, Porcupine, Vosk,
-// microWakeWord or a vendor binary — without linking it into the agent.
+// keyword. JSON lines of the form {"event":"detection",...} are accepted
+// too (other events such as ready/score heartbeats are ignored), which
+// matches spotters like the capsule kws binary. This makes any engine
+// usable — openWakeWord, Porcupine, Vosk, microWakeWord or a vendor binary
+// — without linking it into the agent.
 package exec
 
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -95,8 +99,8 @@ func (d *Detector) runOnce(ctx context.Context, audio <-chan []byte, out chan<- 
 	var last time.Time
 	sc := bufio.NewScanner(stdout)
 	for sc.Scan() {
-		kw := strings.TrimSpace(sc.Text())
-		if kw == "" {
+		kw, ok := parseDetection(strings.TrimSpace(sc.Text()))
+		if !ok {
 			continue
 		}
 		now := time.Now()
@@ -111,6 +115,31 @@ func (d *Detector) runOnce(ctx context.Context, audio <-chan []byte, out chan<- 
 	}
 	cancel()
 	return cmd.Wait()
+}
+
+// parseDetection converts one stdout line from the spotter process into a
+// keyword. A plain line is the keyword itself. A JSON line counts only
+// when its event is "detection" (ready/score heartbeats are ignored); an
+// explicit "keyword" field wins, otherwise the keyword is "kws".
+func parseDetection(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", false
+	}
+	if line[0] != '{' {
+		return line, true
+	}
+	var evt struct {
+		Event   string `json:"event"`
+		Keyword string `json:"keyword"`
+	}
+	if json.Unmarshal([]byte(line), &evt) != nil || evt.Event != "detection" {
+		return "", false
+	}
+	if evt.Keyword == "" {
+		evt.Keyword = "kws"
+	}
+	return evt.Keyword, true
 }
 
 func feed(ctx context.Context, w io.WriteCloser, audio <-chan []byte) {
