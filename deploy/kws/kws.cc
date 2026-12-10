@@ -1,3 +1,6 @@
+// Copyright 2026 The Marusya-Gemini Authors.
+// SPDX-License-Identifier: Apache-2.0
+//
 // kws - Marusia wakeword spotter using the original stock TFLite model.
 //
 // Protocol (stdin/stdout, same shape as wwd):

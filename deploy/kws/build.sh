@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The Marusya-Gemini Authors.
+# SPDX-License-Identifier: Apache-2.0
 # Build kws for aarch64-musl and place it in ./build/kws (next to this script).
 # Reuses the capsule-kws docker cache: only the final compile reruns when
 # kws.cc changes.

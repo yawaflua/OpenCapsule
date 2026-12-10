@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The Marusya-Gemini Authors.
+# SPDX-License-Identifier: Apache-2.0
 # Install the on-device kws wakeword spotter on a speaker and point the
 # marusya-agent at it via MARUSYA_WAKE_COMMAND.
 #
