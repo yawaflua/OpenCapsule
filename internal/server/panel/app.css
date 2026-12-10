@@ -183,6 +183,26 @@ input[type=range]::-webkit-slider-thumb {
 input[type=range]::-moz-range-thumb { width: 4px; height: 44px; border: 0; border-radius: 2px; background: var(--md-primary); }
 input[type=color] { width: 48px; height: 40px; padding: 4px; border-radius: var(--md-shape-s); cursor: pointer; }
 
+/* On-device wake word (kws): native controls restyled to the theme */
+.kws-check { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 4px; cursor: pointer; }
+.kws-check input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; flex: none;
+  width: 20px; height: 20px; min-width: 20px; padding: 0; margin: 0;
+  border: 2px solid var(--md-outline); border-radius: 2px; background: transparent;
+  cursor: pointer; position: relative;
+  transition: background 0.15s var(--md-ease), border-color 0.15s var(--md-ease);
+}
+.kws-check input[type="checkbox"]:hover { border-color: var(--md-on-surface); }
+.kws-check input[type="checkbox"]:checked { background: var(--md-primary); border-color: var(--md-primary); }
+.kws-check input[type="checkbox"]:checked::after {
+  content: ""; position: absolute; left: 5px; top: 1px; width: 6px; height: 11px;
+  border: solid var(--md-on-primary); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.kws-check input[type="checkbox"]:focus-visible { outline: none; border-color: var(--md-primary); box-shadow: inset 0 0 0 1px var(--md-primary); }
+.kws-file-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.kws-file-row .btn { cursor: pointer; }
+#kws-file-name { color: var(--md-on-surface-variant); font-size: 14px; }
+
 /* Login */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--md-surface-container); }
 .login-card {

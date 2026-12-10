@@ -1011,6 +1011,11 @@ function renderKWS() {
   out.textContent = t;
 }
 
+$("#kws-file").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  $("#kws-file-name").textContent = f ? f.name : "";
+});
+
 $("#kws-upload-btn").addEventListener("click", async () => {
   const input = $("#kws-file");
   const out = $("#kws-status");
