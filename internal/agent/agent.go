@@ -33,6 +33,7 @@ import (
 	"github.com/yawaflua/marusya-gemini/internal/transport"
 	"github.com/yawaflua/marusya-gemini/internal/vad"
 	"github.com/yawaflua/marusya-gemini/internal/wakeword"
+	"github.com/yawaflua/marusya-gemini/internal/wakeword/exec"
 )
 
 // Config configures an [Agent].
@@ -78,6 +79,14 @@ type Config struct {
 	// installs plugins from the plugin catalog through the server (see
 	// models.TypeCatalogPlugins); the plugins must implement Rescan().
 	PluginsDir string
+	// KWSSwitch, when set, is the dynamic on-device wake word detector:
+	// when the server offers KWS in Ready, the agent downloads the
+	// spotter binary and model into KWSFilesDir and switches it on (see
+	// kws.go). Nil disables the on-device offer.
+	KWSSwitch *exec.Switchable
+	// KWSFilesDir holds the downloaded spotter binary and model.
+	// Empty defaults to /etc/capsule/wakeword.
+	KWSFilesDir string
 	// OnConnected, if set, runs in its own goroutine after every
 	// (re)connection to the server, with a context ending on disconnect.
 	OnConnected func(ctx context.Context)
@@ -138,6 +147,9 @@ type Agent struct {
 
 	catMu  sync.Mutex   // syncs of the catalog plugins
 	catGen atomic.Int64 // the newest list of catalog plugins
+
+	kwsMu     sync.Mutex // guards kwsCancel
+	kwsCancel context.CancelFunc
 }
 
 // Busy reports whether the assistant is using the speaker (listening,
@@ -302,6 +314,7 @@ func (a *Agent) serve(ctx context.Context) error {
 		return err
 	}
 	a.log.Info("connected to server", "session", ready.SessionID, "output_rate", ready.OutputFormat.SampleRateHertz, "server_vad", ready.ServerVAD)
+	a.applyKWS(ctx, ready.KWS)
 	a.indicator.Show(indicator.Idle)
 	if a.cfg.OnConnected != nil {
 		go a.cfg.OnConnected(ctx)

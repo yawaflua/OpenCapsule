@@ -196,6 +196,16 @@
             <input id="set-wake" spellcheck="false" placeholder="антон" autocomplete="off">
             <small class="hint" id="wake-hint"></small>
           </label>
+          <div class="field span2" id="kws-field">
+            <span>Локальное ключевое слово <em>— kws на колонке: в покое аудио на сервер не стримится</em></span>
+            <label class="kws-check"><input type="checkbox" id="set-kws"> Слушать слово на устройстве (колонка скачивает бинарь и модель с этого сервера)</label>
+            <small class="hint" id="kws-status"></small>
+            <div class="kws-file-row">
+              <label class="btn outlined"><input type="file" id="kws-file" accept=".bin" hidden>Выбрать файл</label>
+              <span id="kws-file-name"></span>
+              <button type="button" class="btn tonal" id="kws-upload-btn">Загрузить model.bin</button>
+            </div>
+          </div>
         </div>
 
         <p id="settings-error" class="error" hidden></p>

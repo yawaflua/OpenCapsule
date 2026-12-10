@@ -981,6 +981,8 @@ function renderSettings() {
   $("#set-model").value = s.model || "";
   $("#set-wake").value = s.wake_words || "";
   $("#set-wake").disabled = !state.info.wake;
+  $("#set-kws").checked = !!s.kws_enabled;
+  renderKWS();
   $("#wake-hint").textContent = state.info.wake
     ? "Русские слова ищет Vosk (быстро), остальные (иврит, латиница) ищет Whisper. Пустое поле — слушать только кнопку и штатный детектор колонки."
     : "Распознаватель на сервере не подключён: задайте MARUSYA_WAKE_URL и запустите контейнер marusya-wake.";
@@ -992,6 +994,56 @@ function renderSettings() {
     ? "Изменения сохраняются на сервере и переживут перезапуск."
     : "Изменения действуют до перезапуска сервера. Чтобы они сохранялись, задайте MARUSYA_SETTINGS_FILE.";
 }
+
+function renderKWS() {
+  const k = state.info.kws;
+  const out = $("#kws-status");
+  if (!k) {
+    out.textContent = "";
+    return;
+  }
+  let t = k.binary_present
+    ? "Бинарь kws на сервере есть."
+    : "Бинаря kws на сервере нет (положите kws-linux-arm64 рядом с бинарём агента).";
+  t += k.model_present
+    ? ` Модель загружена: ${(k.model_sha256 || "").slice(0, 12)}…, ${(k.model_size / 1048576).toFixed(1)} МБ.`
+    : " Модель не загружена — выберите свой model.bin ниже.";
+  out.textContent = t;
+}
+
+$("#kws-file").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  $("#kws-file-name").textContent = f ? f.name : "";
+});
+
+$("#kws-upload-btn").addEventListener("click", async () => {
+  const input = $("#kws-file");
+  const out = $("#kws-status");
+  if (!input.files.length) {
+    out.textContent = "Сначала выберите файл model.bin.";
+    return;
+  }
+  const fd = new FormData();
+  fd.append("file", input.files[0]);
+  const btn = $("#kws-upload-btn");
+  btn.disabled = true;
+  try {
+    const resp = await fetch("api/kws/model", {
+      method: "POST",
+      headers: { "X-Marusya-Panel": "1" },
+      credentials: "same-origin",
+      body: fd,
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) throw new Error((data && data.error) || resp.statusText);
+    state.info.kws = await api("GET", "kws");
+    renderKWS();
+  } catch (ex) {
+    out.textContent = "Ошибка загрузки: " + ex.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 $("#settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1006,6 +1058,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     voice: $("#set-voice").value,
     model: $("#set-model").value,
     wake_words: $("#set-wake").value,
+    kws_enabled: $("#set-kws").checked,
   };
   const btn = $("button[type=submit]", e.target);
   btn.disabled = true;

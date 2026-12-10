@@ -110,6 +110,14 @@ type Config struct {
 	// WakeWords is a comma separated list of wake words spotted on the
 	// server, e.g. "антон, אנטון". Changeable in the web panel.
 	WakeWords string
+	// KWSEnabled turns on the on-device wake word (see models.KWSInfo):
+	// the server serves the kws binary from AgentDir and the model from
+	// KWSModelFile, and stops streaming idle audio from the devices.
+	// Changeable in the web panel.
+	KWSEnabled bool
+	// KWSModelFile is where the panel-uploaded wake word model lives;
+	// empty disables the model endpoint.
+	KWSModelFile string
 	// Synthesizer and Recognizer speak and transcribe announcements of the
 	// ask API (POST /v1/ask); nil disables it.
 	Synthesizer speech.Synthesizer
@@ -188,6 +196,7 @@ type Server struct {
 
 	logins      spotifyLogins // Spotify sign-ins started from the panel
 	agentHashes fileHashes    // of the agent binaries, see handleAgent
+	kwsHashes   fileHashes    // of the kws binaries and model, see kws.go
 
 	spmu         sync.Mutex
 	spotifyEnv   spotifyCreds // as started, see handleResetSpotify
@@ -225,11 +234,13 @@ func New(cfg Config) *Server {
 	s.defaults = cfg.defaultSettings()
 	s.settings = s.defaults
 	if cfg.SettingsFile != "" {
-		o, err := loadOverrides(cfg.SettingsFile)
+		o, present, err := loadOverrides(cfg.SettingsFile)
 		if err != nil {
 			cfg.Logger.Error("load settings; using defaults", "err", err)
 		}
-		s.settings = applyOverrides(s.defaults, o)
+		if present {
+			s.settings = applyOverrides(s.defaults, o)
+		}
 		if t, ok := provider.AsTuner(cfg.Provider); ok {
 			t.Tune(provider.Tuning{Model: s.settings.Model, Voice: s.settings.Voice})
 		}
@@ -238,6 +249,10 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("GET "+transport.Path, s.handleStream)
 	if cfg.AgentDir != "" {
 		s.mux.HandleFunc("GET /v1/agent/{arch}", s.handleAgent)
+		s.mux.HandleFunc("GET /v1/kws/{arch}", s.handleKWSBinary)
+	}
+	if cfg.KWSModelFile != "" {
+		s.mux.HandleFunc("GET /v1/kws/model", s.handleKWSModel)
 	}
 	if cfg.PluginsDir != "" {
 		s.mux.HandleFunc("GET /v1/plugins/{id}", s.handleSpeakerPlugin)

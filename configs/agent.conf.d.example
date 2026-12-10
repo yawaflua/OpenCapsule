@@ -25,6 +25,9 @@ MARUSYA_STATE_COMMAND=
 MARUSYA_VOLUME_CMD=
 
 # Keyword spotter: reads 16 kHz mono S16LE on stdin, prints a line per hit.
+# Plain lines are the keyword; JSON {"event":"detection",...} lines also
+# count (ready/score heartbeats are ignored) — see deploy/kws for the
+# on-device capsule-kws spotter.
 MARUSYA_WAKE_COMMAND=
 # Hardware button: evdev node (see `cat /proc/bus/input/devices`).
 MARUSYA_BUTTON_DEVICE=

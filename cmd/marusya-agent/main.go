@@ -89,6 +89,7 @@ var (
 	playbackDevice = flag.String("playback_device", config.Env("MARUSYA_PLAYBACK_DEVICE", "default"), "ALSA playback PCM.")
 
 	wakeCommand  = flag.String("wake_command", config.Env("MARUSYA_WAKE_COMMAND", ""), "Keyword spotter command: reads 16 kHz mono S16LE PCM on stdin, prints a line per detection.")
+	kwsDir       = flag.String("kws_dir", config.Env("MARUSYA_KWS_DIR", "/etc/capsule/wakeword"), "Directory for the on-device kws spotter binary and model downloaded from the server (see -kws_enabled on the server).")
 	wakeCooldown = flag.Duration("wake_cooldown", 1500*time.Millisecond, "Ignore repeated keyword detections within this period.")
 	buttonDevice = flag.String("button_device", config.Env("MARUSYA_BUTTON_DEVICE", ""), "evdev node of the activation button, e.g. /dev/input/event0.")
 	buttonCode   = flag.Uint("button_code", 0, "Linux key code of the activation button (0 = any key).")
@@ -337,6 +338,10 @@ func run() error {
 
 	// Activation: SIGUSR1 (always, for testing), touch panel, wake word, button.
 	detectors := wakeword.Multi{wwsignal.Detector{}}
+	// The on-device kws spotter, switched at runtime by the server's
+	// KWS offer in Ready (see agent.applyKWS); silent until then.
+	kwsSwitch := wwexec.NewSwitchable(*wakeCooldown, log)
+	detectors = append(detectors, kwsSwitch)
 	var touch *touchkeys.Panel
 	if *touchKeys != "" {
 		cfg := touchkeys.DefaultConfig()
@@ -418,18 +423,20 @@ func run() error {
 		})
 	}
 	a = agent.New(agent.Config{
-		DeviceID:   id,
-		ServerURL:  *serverURL,
-		Token:      *token,
-		Version:    version,
-		AutoUpdate: *autoUpdate,
-		Language:   *language,
-		Location:   *location,
-		TimeZone:   *timezone,
-		VAD:        vadCfg,
-		Earcons:    *earcons,
-		FollowUp:   *followUp,
-		DuckMedia:  *duckMedia,
+		DeviceID:    id,
+		ServerURL:   *serverURL,
+		Token:       *token,
+		Version:     version,
+		AutoUpdate:  *autoUpdate,
+		Language:    *language,
+		Location:    *location,
+		TimeZone:    *timezone,
+		VAD:         vadCfg,
+		Earcons:     *earcons,
+		FollowUp:    *followUp,
+		DuckMedia:   *duckMedia,
+		KWSSwitch:   kwsSwitch,
+		KWSFilesDir: *kwsDir,
 
 		PluginsDir: *pluginsDir,
 

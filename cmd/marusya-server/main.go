@@ -77,6 +77,8 @@ var (
 	panelPass  = flag.String("panel_password", config.Env("MARUSYA_PANEL_PASSWORD", ""), "Password of the web panel at /panel/. Empty disables the panel.")
 	wakeURL    = flag.String("wake_url", config.Env("MARUSYA_WAKE_URL", ""), "WebSocket URL of the wake word spotter (deploy/wake), e.g. ws://marusya-wake:2700. Empty leaves the wake word to the speakers.")
 	wakeWords  = flag.String("wake_words", config.Env("MARUSYA_WAKE_WORDS", ""), `Comma separated wake words spotted on the server, e.g. "антон, אנטון". Changeable in the web panel.`)
+	kwsEnabled = flag.Bool("kws_enabled", config.EnvBool("MARUSYA_KWS_ENABLED", false), "Spot the wake word on the speaker (on-device kws): serve the spotter binary from -agent_dir and the panel-uploaded model, and do not stream idle audio from devices. Changeable in the web panel.")
+	kwsModel   = flag.String("kws_model_file", config.Env("MARUSYA_KWS_MODEL_FILE", "/data/kws/model.bin"), "File holding the panel-uploaded on-device wake word model, served at /v1/kws/model.")
 	haURL      = flag.String("ha_url", config.Env("MARUSYA_HA_URL", ""), "Home Assistant URL, e.g. http://homeassistant.local:8123: enables the home_find and home_control skills.")
 	haToken    = flag.String("ha_token", config.Env("MARUSYA_HA_TOKEN", ""), "Home Assistant long-lived access token.")
 	haDomains  = flag.String("ha_domains", config.Env("MARUSYA_HA_DOMAINS", ""), "Comma separated entity domains that may be controlled by voice; empty: lights, switches, covers, climate, media players, scenes, scripts... (no locks or alarms).")
@@ -273,6 +275,8 @@ func run() error {
 		PanelPassword:     *panelPass,
 		WakeURL:           *wakeURL,
 		WakeWords:         *wakeWords,
+		KWSEnabled:        *kwsEnabled,
+		KWSModelFile:      *kwsModel,
 		SettingsFile:      *settings,
 		ProfilesFile:      *profiles,
 		AlarmsFile:        *alarmsFile,

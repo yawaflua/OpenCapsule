@@ -137,6 +137,8 @@ func (s *Server) routePanel() {
 	s.mux.HandleFunc("POST /panel/api/devices/{session}/say", s.panelAPI(s.handleSay))
 	s.mux.HandleFunc("POST /panel/api/devices/{session}/forget", s.panelAPI(s.handleForget))
 	s.mux.HandleFunc("PUT /panel/api/settings", s.panelAPI(s.handleSettings))
+	s.mux.HandleFunc("GET /panel/api/kws", s.panelAPI(s.handleKWSStatus))
+	s.mux.HandleFunc("POST /panel/api/kws/model", s.panelAPI(s.handleKWSUpload))
 	s.mux.HandleFunc("GET /panel/api/profiles", s.panelAPI(s.handleProfiles))
 	s.mux.HandleFunc("PUT /panel/api/profiles/{device}", s.panelAPI(s.handleSetProfile))
 	s.mux.HandleFunc("DELETE /panel/api/profiles/{device}", s.panelAPI(s.handleDeleteProfile))
@@ -250,9 +252,10 @@ type panelState struct {
 	Asleep   bool         `json:"asleep"` // no speaker is connected
 	Tunable  bool         `json:"tunable"`
 	Text     bool         `json:"text"`
-	Saved    bool         `json:"saved"`   // settings survive a restart
-	Wake     bool         `json:"wake"`    // the server spots wake words
-	Install  bool         `json:"install"` // speakers can be set up over SSH
+	Saved    bool         `json:"saved"`         // settings survive a restart
+	Wake     bool         `json:"wake"`          // the server spots wake words
+	KWS      *kwsStatus   `json:"kws,omitempty"` // on-device wake word state
+	Install  bool         `json:"install"`       // speakers can be set up over SSH
 	Spotify  *spotifyInfo `json:"spotify,omitempty"`
 	Settings Settings     `json:"settings"`
 	Defaults Settings     `json:"defaults"`
@@ -275,6 +278,7 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	for _, t := range tools.All() {
 		actions = append(actions, panelTool{Action: t.Action, Description: t.Description})
 	}
+	kws := s.kwsStatus()
 	writeJSON(w, http.StatusOK, panelState{
 		Version:  s.cfg.Version,
 		Provider: s.cfg.Provider.Name(),
@@ -284,6 +288,7 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 		Text:     provider.AcceptsText(s.cfg.Provider),
 		Saved:    s.cfg.SettingsFile != "",
 		Wake:     s.cfg.WakeURL != "",
+		KWS:      &kws,
 		Install:  s.cfg.AgentDir != "",
 		Spotify:  s.spotifyInfo(),
 		Settings: s.Settings(),
