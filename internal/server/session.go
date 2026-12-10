@@ -263,6 +263,7 @@ func (d *deviceSession) handshake(ctx context.Context) error {
 			SessionID:    d.id,
 			OutputFormat: d.format,
 			ServerVAD:    d.vad,
+			KWS:          d.srv.kwsInfo(),
 		},
 	})
 }

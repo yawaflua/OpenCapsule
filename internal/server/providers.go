@@ -138,7 +138,7 @@ func (s *Server) providerChanged() {
 	set, def := s.settings, s.defaults
 	s.smu.Unlock()
 	if s.cfg.SettingsFile != "" {
-		if err := saveOverrides(s.cfg.SettingsFile, set.overrides(def)); err != nil {
+		if err := saveOverrides(s.cfg.SettingsFile, set.overrides(def), set == def); err != nil {
 			s.cfg.Logger.Warn("save settings", "err", err)
 		}
 	}

@@ -32,8 +32,11 @@ const (
 )
 
 // serverWake reports whether the server spots the wake word for this device.
+// With the on-device spotter enabled the server stays out of it: no idle
+// audio is streamed from the device at all.
 func (d *deviceSession) serverWake() bool {
-	return d.cfg.WakeURL != "" && slices.Contains(d.hello.Features, models.FeatureServerWake)
+	return d.cfg.WakeURL != "" && !d.srv.Settings().KWSEnabled &&
+		slices.Contains(d.hello.Features, models.FeatureServerWake)
 }
 
 // kickWake makes runWake re-read the keywords.
