@@ -58,6 +58,12 @@ const (
 	// MethodHTTP passes an HTTP request sent to /plugins/<id>/ on the
 	// server: [HTTPRequest] → [HTTPResponse].
 	MethodHTTP = "http.request"
+	// MethodPageRender renders a custom admin panel page declared in
+	// [InitializeResult.Pages]: [PageRenderParams] → [PageRenderResult].
+	MethodPageRender = "page.render"
+	// MethodPageAction handles a button click or form submit from a
+	// declarative SDK page: [PageActionParams] → [PageActionResult].
+	MethodPageAction = "page.action"
 )
 
 // Methods a plugin calls on the host.
@@ -158,6 +164,8 @@ type InitializeResult struct {
 	// HTTP, if set, routes requests to /plugins/<id>/ on the server to
 	// the plugin, see [MethodHTTP].
 	HTTP *HTTPSpec `json:"http,omitempty"`
+	// Pages declares custom tabs embedded inside the server's admin panel.
+	Pages []PageSpec `json:"pages,omitempty"`
 }
 
 // ProviderSpec declares a model provider: a text model that answers the
@@ -391,4 +399,59 @@ type RequestParams struct {
 // removes the addition.
 type InstructionsParams struct {
 	Text string `json:"text"`
+}
+
+// Page modes for [PageSpec.Mode].
+const (
+	// PageModeUI renders a declarative [UINode] tree natively inside the admin panel.
+	PageModeUI = "ui"
+	// PageModeHTML renders custom HTML/CSS/JS inside a sandboxed opaque-origin iframe.
+	PageModeHTML = "html"
+)
+
+// PageSpec declares a custom tab embedded in the server's admin panel.
+// Name must match ^[a-z0-9][a-z0-9_-]{0,31}$.
+type PageSpec struct {
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	Mode  string `json:"mode,omitempty"`
+}
+
+// PageRenderParams are sent with [MethodPageRender].
+type PageRenderParams struct {
+	Page string `json:"page"`
+}
+
+// PageRenderResult is the answer to [MethodPageRender].
+type PageRenderResult struct {
+	Nodes  []UINode `json:"nodes,omitempty"`
+	HTML   string   `json:"html,omitempty"`
+	Style  string   `json:"style,omitempty"`
+	Script string   `json:"script,omitempty"`
+}
+
+// PageActionParams are sent with [MethodPageAction].
+type PageActionParams struct {
+	Page   string         `json:"page"`
+	Action string         `json:"action"`
+	Values map[string]any `json:"values,omitempty"`
+}
+
+// String returns a string value from Values.
+func (a PageActionParams) String(key string) string {
+	s, _ := a.Values[key].(string)
+	return s
+}
+
+// Bool returns a boolean value from Values.
+func (a PageActionParams) Bool(key string) bool {
+	b, _ := a.Values[key].(bool)
+	return b
+}
+
+// PageActionResult is the answer to [MethodPageAction].
+type PageActionResult struct {
+	Nodes []UINode `json:"nodes,omitempty"`
+	Toast string   `json:"toast,omitempty"`
+	Error string   `json:"error,omitempty"`
 }

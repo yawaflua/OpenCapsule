@@ -112,6 +112,49 @@ func (m *Manager) HTTP(ctx context.Context, plugin string, req pluginsdk.HTTPReq
 	return res, err
 }
 
+// PageSpec returns the declared admin panel page spec of a plugin, or nil.
+func (m *Manager) PageSpec(plugin, page string) *pluginsdk.PageSpec {
+	in, ok := m.instance(plugin)
+	if !ok {
+		return nil
+	}
+	for _, pg := range in.capabilities().pages {
+		if pg.Name == page {
+			cp := pg
+			return &cp
+		}
+	}
+	return nil
+}
+
+// PageRender asks a plugin to render one of its custom admin panel pages.
+func (m *Manager) PageRender(ctx context.Context, plugin, page string) (pluginsdk.PageRenderResult, error) {
+	var res pluginsdk.PageRenderResult
+	in, ok := m.instance(plugin)
+	if !ok || m.PageSpec(plugin, page) == nil {
+		return res, fmt.Errorf("plugin %s has no page %q", plugin, page)
+	}
+	err := in.request(ctx, pluginsdk.MethodPageRender, pluginsdk.PageRenderParams{Page: page}, &res)
+	return res, err
+}
+
+// PageAction invokes a declarative UI action on a plugin page.
+func (m *Manager) PageAction(ctx context.Context, plugin, page, action string, values map[string]any) (pluginsdk.PageActionResult, error) {
+	var res pluginsdk.PageActionResult
+	in, ok := m.instance(plugin)
+	if !ok {
+		return res, fmt.Errorf("plugin %s is not running", plugin)
+	}
+	spec := m.PageSpec(plugin, page)
+	if spec == nil || spec.Mode != pluginsdk.PageModeUI {
+		return res, fmt.Errorf("plugin %s has no UI page %q", plugin, page)
+	}
+	err := in.request(ctx, pluginsdk.MethodPageAction, pluginsdk.PageActionParams{
+		Page: page, Action: action, Values: values,
+	}, &res)
+	return res, err
+}
+
 // splitID splits "<plugin>/<name>".
 func splitID(id string) (plugin, name string, err error) {
 	plugin, name, ok := strings.Cut(id, "/")

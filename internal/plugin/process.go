@@ -86,6 +86,7 @@ type capabilities struct {
 	providers    []pluginsdk.ProviderSpec
 	speech       []pluginsdk.SpeechSpec
 	http         *pluginsdk.HTTPSpec
+	pages        []pluginsdk.PageSpec
 }
 
 type notification struct {
@@ -346,8 +347,27 @@ func (in *instance) accept(conn *jsonrpc.Conn, res pluginsdk.InitializeResult) e
 			caps.speech = append(caps.speech, sp)
 		}
 		caps.http = res.HTTP
-	} else if caps.instructions != "" || len(res.Providers)+len(res.Speech) > 0 || res.HTTP != nil {
-		in.log.Warn("instructions, providers, speech and HTTP work only on the server; ignored")
+		seenPages := map[string]bool{}
+		for _, pg := range res.Pages {
+			if !nameRe.MatchString(pg.Name) || seenPages[pg.Name] {
+				in.log.Warn("page rejected: bad or duplicate name", "page", pg.Name)
+				continue
+			}
+			if pg.Mode == "" {
+				pg.Mode = pluginsdk.PageModeUI
+			}
+			if pg.Mode != pluginsdk.PageModeUI && pg.Mode != pluginsdk.PageModeHTML {
+				in.log.Warn("page rejected: unknown mode", "page", pg.Name, "mode", pg.Mode)
+				continue
+			}
+			if strings.TrimSpace(pg.Title) == "" {
+				pg.Title = pg.Name
+			}
+			seenPages[pg.Name] = true
+			caps.pages = append(caps.pages, pg)
+		}
+	} else if caps.instructions != "" || len(res.Providers)+len(res.Speech)+len(res.Pages) > 0 || res.HTTP != nil {
+		in.log.Warn("instructions, providers, speech, HTTP and pages work only on the server; ignored")
 		caps = capabilities{}
 	}
 	in.mu.Lock()
