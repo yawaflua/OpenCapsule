@@ -493,3 +493,25 @@ body:not(.tunable) .tunable { display: none; }
 .catalog-speakers { flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
 .catalog-speaker { gap: 6px; align-items: center; }
 .badge[title] { cursor: help; }
+
+/* Embedded plugin pages (declarative SDK UI and sandboxed HTML iframe) */
+.plugin-frame { width: 100%; min-height: 240px; border: 0; border-radius: var(--md-shape-m); background: transparent; display: block; }
+.pui-stack { display: flex; flex-direction: column; gap: 16px; }
+.pui-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pui-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 720px) { .pui-grid3 { grid-template-columns: 1fr; } }
+.pui-heading { margin: 12px 0 6px; font-size: 16px; font-weight: 500; }
+.pui-divider { border: 0; border-top: 1px solid var(--md-outline-variant); margin: 12px 0; }
+.pui-details { margin-top: 12px; border-top: 1px solid var(--md-outline-variant); padding-top: 10px; }
+.pui-details > summary { cursor: pointer; color: var(--md-on-surface-variant); font-size: 14px; margin-bottom: 10px; }
+.pui-code { background: var(--md-surface-container-highest); border: 1px dashed var(--md-primary); border-radius: var(--md-shape-m); padding: 12px 14px; margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+.pui-code-val { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 20px; font-weight: 600; letter-spacing: 2px; word-break: break-all; user-select: all; }
+.pui-kv { display: flex; gap: 8px; align-items: baseline; font-size: 14px; margin: 4px 0; }
+.pui-alert { border-radius: var(--md-shape-s); padding: 10px 14px; font-size: 14px; margin: 8px 0; word-break: break-word; }
+.pui-alert.ok { background: var(--md-success-container); color: var(--md-success); }
+.pui-alert.warn { background: var(--md-warn-container); color: var(--md-warn); }
+.pui-alert.error { background: var(--md-error-container); color: var(--md-on-error-container); }
+.pui-alert.info { background: var(--md-info-container); color: var(--md-info); }
+.pui-form { margin-top: 10px; }
+.pui-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; margin: 6px 0; }
+.pui-check input { width: auto; }

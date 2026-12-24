@@ -344,6 +344,9 @@ func (s *Server) registerPluginAPI() {
 	s.mux.HandleFunc("POST /panel/api/plugins/{id}/enabled", s.panelAPI(s.handleEnablePlugin))
 	s.mux.HandleFunc("POST /panel/api/plugins/{id}/restart", s.panelAPI(s.handleRestartPlugin))
 	s.mux.HandleFunc("PUT /panel/api/plugins/{id}/config", s.panelAPI(s.handlePluginConfig))
+	s.mux.HandleFunc("GET /panel/api/plugins/{id}/pages/{page}", s.panelAPI(s.handlePluginPage))
+	s.mux.HandleFunc("POST /panel/api/plugins/{id}/pages/{page}/action", s.panelAPI(s.handlePluginPageAction))
+	s.mux.HandleFunc("POST /panel/api/plugins/{id}/proxy", s.panelAPI(s.handlePluginProxy))
 }
 
 // pluginsState is what the plugins tab of the panel shows.

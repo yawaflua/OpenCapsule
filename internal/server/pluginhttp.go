@@ -85,7 +85,7 @@ func (s *Server) handlePluginHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for k, vs := range res.Header {
-		if isHop(k) {
+		if isHop(k) || strings.EqualFold(k, "Set-Cookie") {
 			continue
 		}
 		for _, v := range vs {
@@ -96,6 +96,8 @@ func (s *Server) handlePluginHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", http.DetectContentType(res.Body))
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
 	status := res.Status
 	if status < 100 || status > 999 {
 		status = http.StatusOK
