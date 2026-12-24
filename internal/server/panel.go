@@ -229,7 +229,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     panelCookie,
 		Value:    token,
-		Path:     "/panel/",
+		Path:     "/",
 		MaxAge:   int(panelSessionTTL / time.Second),
 		HttpOnly: true,
 		Secure:   r.TLS != nil,
@@ -240,7 +240,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.panel.logout(r)
-	http.SetCookie(w, &http.Cookie{Name: panelCookie, Value: "", Path: "/panel/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	for _, p := range []string{"/", "/panel/"} {
+		http.SetCookie(w, &http.Cookie{Name: panelCookie, Value: "", Path: p, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

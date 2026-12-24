@@ -316,6 +316,9 @@ func TestPluginAdminPagesAndSecurity(t *testing.T) {
 	}
 	cookies := loginRes.Cookies()
 	loginRes.Body.Close()
+	if len(cookies) == 0 || cookies[0].Path != "/" {
+		t.Fatalf("panel cookie path = %+v; want / so /plugins/<id>/ receives it", cookies)
+	}
 
 	call := func(method, path, body string, withCSRF bool) (int, string, http.Header) {
 		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
