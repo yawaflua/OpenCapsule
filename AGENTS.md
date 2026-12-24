@@ -86,5 +86,6 @@ node --check internal/server/panel/app.js
   необходимости с префиксом пакета: `openaichat: add fast path for short
   commands`.
 - Трейлер `Co-Authored-By` не добавлять.
-- Коммитить и пушить только по просьбе. Работа идёт в ветке `stage`, PR
-  открываются в `master`.
+- Коммитить и пушить только по просьбе. Работа идёт в ветке `stage`; pull
+  requests с изменениями открываются в `stage` (в `master` вливается только
+  проверенная ветка `stage`, см. [CONTRIBUTING.md](CONTRIBUTING.md)).

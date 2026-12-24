@@ -61,28 +61,29 @@ type deviceSession struct {
 
 	token string // the Bearer token the device connected with
 
-	mu         sync.Mutex
-	ps         provider.Session
-	retiring   bool          // ps received GoAway and must be replaced on next turn
-	opened     time.Time     // when ps was opened
-	connecting chan struct{} // closed when a pending connection attempt ends
-	turnID     string
-	inTurn     bool   // user audio is being streamed
-	awaiting   bool   // the user finished speaking, a reply is expected
-	suppress   bool   // the turn was cancelled; drop model output until it completes
-	source     string // who started the current turn, SourceVoice or SourcePanel
-	ending     bool   // conversation.end succeeded; forget the context after this turn
-	output     bool   // the model produced audio, text or a tool call this turn
-	retryText  string // a panel request to resend once if it gets an empty reply
-	turns      int
-	lastTurn   time.Time
-	idle       *time.Timer
-	pending    map[string]chan *models.CommandResult
-	wake       *wake.Stream // spotter stream for the wake word, see runWake
-	wakeState  string
-	wakeKick   chan struct{}
-	alarmKick  chan struct{} // the alarms changed, see runAlarms
-	ask        *pendingAsk   // an announcement being delivered, see ask.go
+	mu              sync.Mutex
+	ps              provider.Session
+	retiring        bool          // ps received GoAway and must be replaced on next turn
+	opened          time.Time     // when ps was opened
+	connecting      chan struct{} // closed when a pending connection attempt ends
+	turnID          string
+	inTurn          bool   // user audio is being streamed
+	awaiting        bool   // the user finished speaking, a reply is expected
+	suppress        bool   // the turn was cancelled; drop model output until it completes
+	source          string // who started the current turn, SourceVoice or SourcePanel
+	ending          bool   // conversation.end succeeded; forget the context after this turn
+	output          bool   // the model produced audio, text or a tool call this turn
+	retryText       string // a panel request to resend once if it gets an empty reply
+	turns           int
+	lastTurn        time.Time
+	idle            *time.Timer
+	pending         map[string]chan *models.CommandResult
+	wake            *wake.Stream // spotter stream for the wake word, see runWake
+	wakeState       string
+	wakeKick        chan struct{}
+	alarmKick       chan struct{} // the alarms changed, see runAlarms
+	ask             *pendingAsk   // an announcement being delivered, see ask.go
+	reconnectReason string        // close conn once idle so the speaker re-hellos
 
 	// heard and said accumulate the transcripts of the current turn, which
 	// are logged as one line each when it completes.
@@ -263,6 +264,7 @@ func (d *deviceSession) handshake(ctx context.Context) error {
 			SessionID:    d.id,
 			OutputFormat: d.format,
 			ServerVAD:    d.vad,
+			KWS:          d.srv.kwsInfoFor(d),
 		},
 	})
 }
@@ -616,6 +618,7 @@ func (d *deviceSession) cancelTurn() {
 		ps.Close()
 		d.prewarm()
 	}
+	d.maybeReconnect()
 }
 
 // speechEnded handles the end of the user's speech detected by the
@@ -727,6 +730,7 @@ func (d *deviceSession) pump(ps provider.Session) {
 				ps.Close()
 				d.prewarm()
 			}
+			d.maybeReconnect()
 		case provider.EventGoAway:
 			d.log.Info("provider requested reconnect")
 			d.mu.Lock()
@@ -772,6 +776,9 @@ func (d *deviceSession) pump(ps provider.Session) {
 	}
 	if pendingReply {
 		d.send(&models.Message{Type: models.TypeTurnComplete, TurnID: turnID})
+	}
+	if current {
+		d.maybeReconnect()
 	}
 }
 
@@ -1054,6 +1061,7 @@ func (d *deviceSession) request(text, source string) error {
 		d.mu.Unlock()
 		d.send(&models.Message{Type: models.TypeTurnComplete, TurnID: turnID})
 		d.srv.events.devicesChanged()
+		d.maybeReconnect()
 		return err
 	}
 	return nil
@@ -1073,6 +1081,33 @@ func (d *deviceSession) refresh() {
 	if !busy {
 		d.prewarm()
 	}
+}
+
+// reconnectWhenIdle closes the speaker connection so it reconnects and picks up
+// updated Ready state (such as KWS config). If the speaker is mid-turn or
+// delivering an announcement, closing is deferred until it becomes idle.
+func (d *deviceSession) reconnectWhenIdle(reason string) {
+	d.mu.Lock()
+	if d.inTurn || d.awaiting || d.ask != nil {
+		d.reconnectReason = reason
+		d.mu.Unlock()
+		return
+	}
+	d.reconnectReason = ""
+	d.mu.Unlock()
+	_ = d.conn.Close(reason)
+}
+
+func (d *deviceSession) maybeReconnect() {
+	d.mu.Lock()
+	if d.reconnectReason == "" || d.inTurn || d.awaiting || d.ask != nil {
+		d.mu.Unlock()
+		return
+	}
+	reason := d.reconnectReason
+	d.reconnectReason = ""
+	d.mu.Unlock()
+	_ = d.conn.Close(reason)
 }
 
 // forget drops the conversation context of an idle device.

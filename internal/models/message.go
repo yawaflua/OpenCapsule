@@ -122,6 +122,10 @@ const FeatureCatalogPlugins Feature = "catalog_plugins"
 // the music for the turn.
 const FeatureTurnMedia Feature = "turn_media"
 
+// FeatureOnDeviceKWS means the device understands [Ready.KWS] and can download
+// and run the on-device keyword spotter from the server.
+const FeatureOnDeviceKWS Feature = "on_device_kws"
+
 // Message is the envelope of every JSON text frame.
 //
 // Exactly one payload field matching Type is expected to be set.
@@ -275,6 +279,19 @@ type Ready struct {
 	// then streams from the wake word until it receives [TypeListenEnd] and
 	// uses its own endpointer only as a fallback.
 	ServerVAD bool `json:"server_vad,omitempty"`
+	// KWS, when set, tells the device to spot the wake word on-device:
+	// it downloads the kws binary and model from the server (see
+	// GET /v1/kws/{arch} and /v1/kws/model) and runs the spotter locally,
+	// so idle microphone audio is not streamed to the server.
+	KWS *KWSInfo `json:"kws,omitempty"`
+}
+
+// KWSInfo describes the on-device wake word offer in [Ready].
+type KWSInfo struct {
+	// Enabled turns the on-device spotter on; ModelSHA256 is the hash of
+	// the model file the server currently holds ("" when none uploaded).
+	Enabled     bool   `json:"enabled"`
+	ModelSHA256 string `json:"model_sha256,omitempty"`
 }
 
 // Role identifies the author of a transcript.
