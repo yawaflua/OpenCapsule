@@ -1526,11 +1526,18 @@ window.addEventListener("message", async (e) => {
 function renderPluginUIPage(pane, pluginId, pageName, nodes) {
   const ctx = {
     async action(btn, actionName, values) {
-      const res = await run(btn, () =>
-        api("POST", `plugins/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pageName)}/action`, {
-          action: actionName,
-          values: values || {},
-        }));
+      const origText = btn ? btn.textContent : "";
+      if (btn) btn.textContent = "Выполняется…";
+      let res;
+      try {
+        res = await run(btn, () =>
+          api("POST", `plugins/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pageName)}/action`, {
+            action: actionName,
+            values: values || {},
+          }));
+      } finally {
+        if (btn && btn.isConnected) btn.textContent = origText;
+      }
       if (!res) return;
       if (res.error) toast(res.error, true);
       else if (res.toast) toast(res.toast);

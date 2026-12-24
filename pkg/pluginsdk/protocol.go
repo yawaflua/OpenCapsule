@@ -137,6 +137,9 @@ type InitializeParams struct {
 	HostVersion string `json:"host_version,omitempty"`
 	// PluginDir is the directory of the plugin, also its working directory.
 	PluginDir string `json:"plugin_dir"`
+	// DataDir is a persistent directory for the plugin's runtime data and
+	// downloaded binaries that survives plugin archive updates.
+	DataDir string `json:"data_dir,omitempty"`
 	// Config is the "config" object of the manifest, as edited by the user.
 	Config json.RawMessage `json:"config,omitempty"`
 	// Device is the speaker the agent runs on (agent only).

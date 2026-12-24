@@ -32,10 +32,27 @@ import (
 
 // Config holds the plugin settings from plugin.json / web panel.
 type Config struct {
-	Nikgobd     string `json:"nikgobd"`
-	ConfigFile  string `json:"config_file"`
-	DataDir     string `json:"data_dir"`
-	PollSeconds int    `json:"poll_seconds"`
+	Nikgobd      string `json:"nikgobd"`
+	ConfigFile   string `json:"config_file"`
+	DataDir      string `json:"data_dir"`
+	DeviceName   string `json:"device_name"`
+	TargetDevice string `json:"target_device"`
+	StreamHost   string `json:"stream_host"`
+	APIPort      int    `json:"api_port"`
+	ReleaseURL   string `json:"release_url"`
+	AutoStart    *bool  `json:"auto_start,omitempty"`
+	PollSeconds  int    `json:"poll_seconds"`
+}
+
+func (c Config) autoStartEnabled() bool {
+	return c.AutoStart == nil || *c.AutoStart
+}
+
+func (c Config) apiPort() int {
+	if c.APIPort > 0 && c.APIPort <= 65535 {
+		return c.APIPort
+	}
+	return 47210
 }
 
 // Member describes one device certificate inside nikgobd's mesh/ring.json.
@@ -46,8 +63,10 @@ type Member struct {
 	Scope string `json:"scope"`
 }
 
-// Status is the authorization state of nikgobd on a speaker.
+// Status is the authorization state of nikgobd on a host.
 type Status struct {
+	Installed bool     `json:"installed"`
+	BinPath   string   `json:"bin_path,omitempty"`
 	Running   bool     `json:"running"`
 	Paired    bool     `json:"paired"`
 	PairCode  string   `json:"pair_code,omitempty"`
@@ -58,12 +77,15 @@ type Status struct {
 	Scope     string   `json:"scope,omitempty"`
 	Members   []Member `json:"members,omitempty"`
 	DataDir   string   `json:"data_dir,omitempty"`
+	LastError string   `json:"last_error,omitempty"`
 	UpdatedAt string   `json:"updated_at,omitempty"`
 }
 
 // Equal reports whether two statuses differ in meaningful fields (ignoring UpdatedAt).
 func (s Status) Equal(o Status) bool {
-	return s.Running == o.Running &&
+	return s.Installed == o.Installed &&
+		s.BinPath == o.BinPath &&
+		s.Running == o.Running &&
 		s.Paired == o.Paired &&
 		s.PairCode == o.PairCode &&
 		s.Ring == o.Ring &&
@@ -72,6 +94,7 @@ func (s Status) Equal(o Status) bool {
 		s.Kind == o.Kind &&
 		s.Scope == o.Scope &&
 		s.DataDir == o.DataDir &&
+		s.LastError == o.LastError &&
 		slices.Equal(s.Members, o.Members)
 }
 
@@ -340,6 +363,46 @@ func ExtractTicket(raw string) (string, error) {
 	return "", errors.New("не удалось найти тикет приглашения (ожидается строка вида nkm1...)")
 }
 
+// ResolveBin locates the nikgobd binary: explicit config path, managed binary
+// inside pluginDir/bin/nikgobd, $PATH, ~/.local/bin/nikgobd, or /usr/local/bin/nikgobd.
+func ResolveBin(cfg Config, pluginDir string, getenv func(string) string) string {
+	home := getenv("HOME")
+	explicit := strings.TrimSpace(cfg.Nikgobd)
+	if explicit != "" && explicit != "nikgobd" {
+		p := expandHome(explicit, home)
+		if isExecutableFile(p) {
+			return p
+		}
+		if lp, err := exec.LookPath(p); err == nil {
+			return lp
+		}
+		return p
+	}
+	if pluginDir != "" {
+		managed := filepath.Join(pluginDir, "bin", "nikgobd")
+		if isExecutableFile(managed) {
+			return managed
+		}
+	}
+	if lp, err := exec.LookPath("nikgobd"); err == nil {
+		return lp
+	}
+	for _, cand := range []string{
+		expandHome("~/.local/bin/nikgobd", home),
+		"/usr/local/bin/nikgobd",
+	} {
+		if cand != "" && isExecutableFile(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
+func isExecutableFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0
+}
+
 // PairWithTicket runs `nikgobd pair <ticket>` (with optional --config).
 func PairWithTicket(ctx context.Context, runner Runner, cfg Config, rawTicket string) (string, error) {
 	ticket, err := ExtractTicket(rawTicket)
@@ -349,6 +412,8 @@ func PairWithTicket(ctx context.Context, runner Runner, cfg Config, rawTicket st
 	bin := strings.TrimSpace(cfg.Nikgobd)
 	if bin == "" {
 		bin = "nikgobd"
+	} else {
+		bin = expandHome(bin, os.Getenv("HOME"))
 	}
 	args := []string{"pair", ticket}
 	if cfgPath := strings.TrimSpace(cfg.ConfigFile); cfgPath != "" {

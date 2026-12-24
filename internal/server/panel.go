@@ -97,25 +97,33 @@ func (a *panelAuth) login(password string) (string, bool) {
 }
 
 func (a *panelAuth) valid(r *http.Request) bool {
-	c, err := r.Cookie(panelCookie)
-	if err != nil {
-		return false
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	exp, ok := a.sessions[c.Value]
-	if ok && time.Now().After(exp) {
-		delete(a.sessions, c.Value)
-		return false
+	now := time.Now()
+	for _, c := range r.Cookies() {
+		if c.Name != panelCookie {
+			continue
+		}
+		exp, ok := a.sessions[c.Value]
+		if !ok {
+			continue
+		}
+		if now.After(exp) {
+			delete(a.sessions, c.Value)
+			continue
+		}
+		return true
 	}
-	return ok
+	return false
 }
 
 func (a *panelAuth) logout(r *http.Request) {
-	if c, err := r.Cookie(panelCookie); err == nil {
-		a.mu.Lock()
-		delete(a.sessions, c.Value)
-		a.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, c := range r.Cookies() {
+		if c.Name == panelCookie {
+			delete(a.sessions, c.Value)
+		}
 	}
 }
 
@@ -226,6 +234,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.Logger.Info("panel: login", "remote", r.RemoteAddr)
+	// Clear any legacy cookie scoped to /panel/ so it does not shadow the / cookie.
+	http.SetCookie(w, &http.Cookie{
+		Name:     panelCookie,
+		Value:    "",
+		Path:     "/panel/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteStrictMode,
+	})
 	http.SetCookie(w, &http.Cookie{
 		Name:     panelCookie,
 		Value:    token,

@@ -194,6 +194,16 @@ func (in *instance) loop(ctx context.Context, done, ready chan struct{}) {
 	}
 }
 
+func (in *instance) dataDir() string {
+	if in.mgr.cfg.Dir != "" {
+		return filepath.Join(in.mgr.cfg.Dir, ".data", in.m.ID)
+	}
+	if in.m.Dir != "" {
+		return filepath.Join(filepath.Dir(in.m.Dir), ".data", in.m.ID)
+	}
+	return ""
+}
+
 // command builds the process.
 func (in *instance) command(ctx context.Context) *exec.Cmd {
 	name := in.side.Command[0]
@@ -209,6 +219,9 @@ func (in *instance) command(ctx context.Context) *exec.Cmd {
 		"MARUSYA_PLUGIN_DIR="+in.m.Dir,
 		"MARUSYA_PLUGIN_HOST="+in.mgr.cfg.Host,
 	)
+	if dd := in.dataDir(); dd != "" {
+		cmd.Env = append(cmd.Env, "MARUSYA_PLUGIN_DATA_DIR="+dd)
+	}
 	for k, v := range in.side.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -262,6 +275,7 @@ func (in *instance) run(ctx context.Context, ready func()) error {
 		Host:        in.mgr.cfg.Host,
 		HostVersion: in.mgr.cfg.HostVersion,
 		PluginDir:   in.m.Dir,
+		DataDir:     in.dataDir(),
 		Config:      in.mgr.config(in.m),
 		Device:      in.mgr.cfg.Device,
 	}, &res)
