@@ -345,9 +345,6 @@ func (service *Service) UploadProjectVersion(
 	if err = requireProjectOwnerOrAdmin(user, project); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(request.Version) == "" || len(request.Version) > 64 {
-		return nil, status.Error(codes.InvalidArgument, "version must contain 1-64 characters")
-	}
 	if len(request.Description) > 4096 || len(request.Changelog) > 50_000 || len(request.Readme) > 1_000_000 {
 		return nil, status.Error(codes.InvalidArgument, "version text fields exceed their limits")
 	}
@@ -359,7 +356,10 @@ func (service *Service) UploadProjectVersion(
 		return nil, status.Error(codes.InvalidArgument, "version tag is required")
 	}
 	if request.Metadata == nil {
-		return nil, status.Error(codes.InvalidArgument, "valid version metadata is required")
+		request.Metadata = &projectv1.VersionMetadata{
+			AbiVersion: pluginProtocolVersion,
+			ApiVersion: pluginProtocolVersion,
+		}
 	}
 	manifest, err := readPluginManifest(request.Archive.Data)
 	if err != nil {
@@ -368,8 +368,15 @@ func (service *Service) UploadProjectVersion(
 	if manifest.ID != project.Slug {
 		return nil, status.Errorf(codes.InvalidArgument, "plugin.json id %q must equal the project slug %q", manifest.ID, project.Slug)
 	}
-	if manifest.Version != "" && manifest.Version != strings.TrimSpace(request.Version) {
-		return nil, status.Errorf(codes.InvalidArgument, "plugin.json version %q differs from version %q", manifest.Version, request.Version)
+	versionStr := strings.TrimSpace(request.Version)
+	if versionStr == "" {
+		versionStr = strings.TrimSpace(manifest.Version)
+	}
+	if versionStr == "" || len(versionStr) > 64 {
+		return nil, status.Error(codes.InvalidArgument, "version must contain 1-64 characters")
+	}
+	if manifest.Version != "" && manifest.Version != versionStr {
+		return nil, status.Errorf(codes.InvalidArgument, "plugin.json version %q differs from version %q", manifest.Version, versionStr)
 	}
 	if request.Metadata.Slug == "" {
 		request.Metadata.Slug = manifest.ID
@@ -379,6 +386,12 @@ func (service *Service) UploadProjectVersion(
 	}
 	if request.Metadata.Environment == projectv1.PluginEnvironment_PLUGIN_ENVIRONMENT_UNSPECIFIED {
 		request.Metadata.Environment = environmentToProto(manifest.environment())
+	}
+	if request.Metadata.AbiVersion == "" {
+		request.Metadata.AbiVersion = pluginProtocolVersion
+	}
+	if request.Metadata.ApiVersion == "" {
+		request.Metadata.ApiVersion = pluginProtocolVersion
 	}
 	metadata, ok := metadataFromProto(request.Metadata)
 	if !ok {
@@ -392,6 +405,36 @@ func (service *Service) UploadProjectVersion(
 			codes.InvalidArgument, "abi_version and api_version must both be %s", pluginProtocolVersion,
 		)
 	}
+	readme := request.Readme
+	if readme == "" {
+		readme = manifest.Readme
+	}
+	if readme == "" || len(metadata.Licence) == 0 || len(metadata.Authors) == 0 || metadata.Description == "" {
+		if existing, listErr := service.db.GetProjectVersionsWithMeta(ctx, projectID); listErr == nil && len(existing) > 0 {
+			prev := existing[0]
+			if readme == "" {
+				readme = prev.Readme
+			}
+			if len(metadata.Licence) == 0 && len(prev.Metadata.Licence) > 0 {
+				metadata.Licence = append([]string(nil), prev.Metadata.Licence...)
+			}
+			if len(metadata.Authors) == 0 && len(prev.Metadata.Authors) > 0 {
+				metadata.Authors = append([]string(nil), prev.Metadata.Authors...)
+			}
+			if metadata.Description == "" {
+				metadata.Description = prev.Metadata.Description
+			}
+		}
+	}
+	if metadata.Description == "" {
+		metadata.Description = manifest.Description
+	}
+	if metadata.Description == "" {
+		metadata.Description = project.Description
+	}
+	if len(metadata.Authors) == 0 && user.Nickname != "" {
+		metadata.Authors = []string{user.Nickname}
+	}
 	contentType := request.Archive.ContentType
 	if contentType == "" {
 		contentType = "application/octet-stream"
@@ -401,10 +444,10 @@ func (service *Service) UploadProjectVersion(
 	}
 	hash := sha512.Sum512(request.Archive.Data)
 	version, err := service.db.UploadNewVersion(ctx, projectID, models.Version{
-		Version:     strings.TrimSpace(request.Version),
+		Version:     versionStr,
 		Description: request.Description,
 		Changelog:   request.Changelog,
-		Readme:      request.Readme,
+		Readme:      readme,
 		Metadata:    metadata,
 		Tag:         tag,
 		SizeBytes:   int64(len(request.Archive.Data)),
