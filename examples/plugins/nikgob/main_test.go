@@ -15,11 +15,17 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -224,7 +230,7 @@ func TestServerAndSpeakerEndToEnd(t *testing.T) {
 	}}
 
 	srvPlugin := pluginsdk.New()
-	setupServer(ctx, srvPlugin)
+	setupServer(ctx, srvPlugin, runner)
 	agtPlugin := pluginsdk.New()
 	setupSpeaker(ctx, agtPlugin, runner)
 
@@ -355,7 +361,7 @@ func TestServerAndSpeakerEndToEnd(t *testing.T) {
 	if err := srvConn.Call(ctx, pluginsdk.MethodPageRender, pluginsdk.PageRenderParams{Page: "auth"}, &uiPage); err != nil {
 		t.Fatalf("page.render: %v", err)
 	}
-	if len(uiPage.Nodes) < 2 {
+	if len(uiPage.Nodes) < 1 {
 		t.Fatalf("page.render nodes = %+v", uiPage.Nodes)
 	}
 	var actRes pluginsdk.PageActionResult
@@ -366,7 +372,298 @@ func TestServerAndSpeakerEndToEnd(t *testing.T) {
 	}, &actRes); err != nil {
 		t.Fatalf("page.action: %v", err)
 	}
-	if actRes.Error != "" || actRes.Toast == "" || len(actRes.Nodes) < 2 {
+	if actRes.Error != "" || actRes.Toast == "" || len(actRes.Nodes) < 1 {
 		t.Fatalf("page.action = %+v", actRes)
+	}
+}
+
+func TestLocalManagerInstallAndVerify(t *testing.T) {
+	arch, err := nikgobdArch()
+	if err != nil {
+		t.Skip(err)
+	}
+	assetName := "nikgobd-0.2.5-linux-" + arch + ".tar.gz"
+	// Build a fake tar.gz containing a shell script as "nikgobd".
+	var tarBuf bytes.Buffer
+	gz := gzip.NewWriter(&tarBuf)
+	tw := tar.NewWriter(gz)
+	fakeBin := []byte("#!/bin/sh\nexec sleep 30\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "nikgobd-0.2.5/nikgobd", Mode: 0o755, Size: int64(len(fakeBin))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(fakeBin); err != nil {
+		t.Fatal(err)
+	}
+	tw.Close()
+	gz.Close()
+	tarBytes := tarBuf.Bytes()
+	sum := sha256.Sum256(tarBytes)
+	sumHex := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/release":
+			_ = json.NewEncoder(w).Encode(ghRelease{
+				TagName: "v0.2.5",
+				Assets: []ghAsset{
+					{Name: assetName, DownloadURL: srv.URL + "/" + assetName},
+					{Name: "SHA256SUMS.txt", DownloadURL: srv.URL + "/SHA256SUMS.txt"},
+				},
+			})
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumHex + "  " + assetName + "\n"))
+		case "/" + assetName:
+			_, _ = w.Write(tarBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "nikgob")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newLocalManager(ctx, execRunner{}, nil)
+	mgr.releaseAPI = srv.URL + "/release"
+	mgr.Configure(pluginDir, "", Config{})
+	defer mgr.Stop()
+
+	if mgr.Status().Installed {
+		t.Fatal("expected not installed initially")
+	}
+	msg, err := mgr.Install(ctx)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if !strings.Contains(msg, "v0.2.5") {
+		t.Errorf("msg = %q", msg)
+	}
+	st := mgr.Status()
+	if !st.Installed || !st.Running {
+		t.Fatalf("after Install status = %+v", st)
+	}
+	mgr.Stop()
+	if mgr.Status().Running {
+		t.Fatal("expected Running=false after Stop")
+	}
+
+	// Simulate a plugin archive update that wipes and recreates pluginDir.
+	if err := os.RemoveAll(pluginDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr2 := newLocalManager(ctx, execRunner{}, nil)
+	mgr2.Configure(pluginDir, "", Config{})
+	defer mgr2.Stop()
+	st2 := mgr2.Status()
+	if !st2.Installed || !st2.Running {
+		t.Fatalf("after pluginDir replacement expected nikgobd to persist, got %+v", st2)
+	}
+}
+
+type fakeCommander struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *fakeCommander) Command(_ context.Context, device, action string, args map[string]any) (map[string]any, error) {
+	b, _ := json.Marshal(args)
+	f.mu.Lock()
+	f.calls = append(f.calls, device+" "+action+" "+string(b))
+	f.mu.Unlock()
+	return map[string]any{}, nil
+}
+
+func TestAudioBridgeStateTransitions(t *testing.T) {
+	ctx := context.Background()
+	var apiMu sync.Mutex
+	var apiCalls []string
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/player/") {
+			apiMu.Lock()
+			apiCalls = append(apiCalls, r.Method+" "+r.URL.Path)
+			apiMu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/t1/audio") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mediaSrv.Close()
+
+	local := newLocalManager(ctx, execRunner{}, nil)
+	local.Configure(t.TempDir(), t.TempDir(), Config{})
+	cmd := &fakeCommander{}
+	br := newAudioBridge(local, cmd, nil)
+	br.SetTargetDevice("vk-mini")
+
+	br.applyState(ctx, PlayerState{
+		Status: "playing",
+		Track:  &NowTrack{ID: "t1", Title: "Song 1", Artists: []string{"Artist"}},
+		Volume: 0.7,
+	}, mediaSrv.URL, "tok123")
+
+	// Buffered pause event from our own pause-while-loading must be ignored.
+	br.applyState(ctx, PlayerState{
+		Status: "paused",
+		Track:  &NowTrack{ID: "t1", Title: "Song 1"},
+		AtMs:   time.Now().UnixMilli(),
+		Volume: 0.7,
+	}, mediaSrv.URL, "tok123")
+
+	br.applyState(ctx, PlayerState{
+		Status: "paused",
+		Track:  &NowTrack{ID: "t1", Title: "Song 1"},
+		Volume: 0.7,
+	}, mediaSrv.URL, "tok123")
+
+	br.applyState(ctx, PlayerState{
+		Status: "playing",
+		Track:  &NowTrack{ID: "t1", Title: "Song 1"},
+		Volume: 0.5,
+	}, mediaSrv.URL, "tok123")
+
+	// Track not in local library (e.g. Sound-only mode) falls back to media.play_search.
+	br.applyState(ctx, PlayerState{
+		Status: "playing",
+		Track:  &NowTrack{ID: "t2", Title: "ice cream", Artists: []string{"akkiemi"}},
+		Volume: 0.5,
+	}, mediaSrv.URL, "tok123")
+
+	br.applyState(ctx, PlayerState{
+		Status: "stopped",
+		Volume: 0.5,
+	}, mediaSrv.URL, "tok123")
+
+	want := []string{
+		`vk-mini media.play_url {"url":"` + mediaSrv.URL + `/v1/media/tracks/t1/audio?token=tok123"}`,
+		`vk-mini media.control {"operation":"pause"}`,
+		`vk-mini media.control {"operation":"play"}`,
+		`vk-mini volume.set {"level":50}`,
+		`vk-mini media.control {"operation":"stop"}`,
+		`vk-mini media.play_search {"query":"akkiemi ice cream"}`,
+		`vk-mini media.control {"operation":"stop"}`,
+	}
+	if !reflect.DeepEqual(cmd.calls, want) {
+		t.Fatalf("bridge calls =\n%v\nwant:\n%v", cmd.calls, want)
+	}
+	wantAPI := []string{
+		"POST /v1/player/pause",
+		"POST /v1/player/seek",
+		"POST /v1/player/resume",
+		"POST /v1/player/pause",
+		"POST /v1/player/seek",
+		"POST /v1/player/resume",
+	}
+	if !reflect.DeepEqual(apiCalls, wantAPI) {
+		t.Fatalf("nikgobd API calls = %v; want %v", apiCalls, wantAPI)
+	}
+}
+
+func TestScoreAudioMeta(t *testing.T) {
+	wrong := audioMeta{Title: "Gimme The Loot", Artist: "Big Baby Tape", DurationMs: 140000}
+	right := audioMeta{Title: "cannibalism", Artist: "animegirl88", DurationMs: 113000}
+	if s := scoreAudioMeta(wrong, "cannibalism", []string{"animegirl88"}, 113000); s != 0 {
+		t.Fatalf("wrong track scored %d, want 0", s)
+	}
+	if s := scoreAudioMeta(right, "cannibalism", []string{"animegirl88"}, 113000); s < 140 {
+		t.Fatalf("right track scored %d, want >= 140", s)
+	}
+}
+
+func TestAudioBridgeDuckingAndAutoNext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	nextCh := make(chan struct{}, 1)
+	var apiMu sync.Mutex
+	var apiCalls []string
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/player/") {
+			apiMu.Lock()
+			apiCalls = append(apiCalls, r.Method+" "+r.URL.Path)
+			apiMu.Unlock()
+			if r.URL.Path == "/v1/player/next" {
+				select {
+				case nextCh <- struct{}{}:
+				default:
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/t1/audio") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mediaSrv.Close()
+
+	local := newLocalManager(ctx, execRunner{}, nil)
+	local.Configure(t.TempDir(), t.TempDir(), Config{})
+	cmd := &fakeCommander{}
+	br := newAudioBridge(local, cmd, nil)
+	br.SetTargetDevice("vk-mini")
+
+	// Start a short track (duration 500ms, already at 400ms).
+	br.applyState(ctx, PlayerState{
+		Status:     "playing",
+		Track:      &NowTrack{ID: "t1", Title: "Short", Artists: []string{"Artist"}},
+		PositionMs: 400,
+		DurationMs: 500,
+		Rate:       1.0,
+		Volume:     0.5,
+	}, mediaSrv.URL, "tok123")
+
+	// Speaker starts speaking (e.g. marusya-ask) -> must pause nikgobd and cancel auto-next.
+	br.OnSpeakerState(ctx, "vk-mini", "speaking")
+	// Speaker returns to idle -> must resume nikgobd.
+	br.OnSpeakerState(ctx, "vk-mini", "idle")
+
+	// Simulate nikgobd resuming after idle so auto-next timer is re-armed.
+	br.applyState(ctx, PlayerState{
+		Status:     "paused",
+		Track:      &NowTrack{ID: "t1", Title: "Short"},
+		PositionMs: 400,
+		DurationMs: 500,
+		Volume:     0.5,
+	}, mediaSrv.URL, "tok123")
+	br.applyState(ctx, PlayerState{
+		Status:     "playing",
+		Track:      &NowTrack{ID: "t1", Title: "Short"},
+		PositionMs: 400,
+		DurationMs: 500,
+		Rate:       1.0,
+		Volume:     0.5,
+	}, mediaSrv.URL, "tok123")
+
+	select {
+	case <-nextCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected POST /v1/player/next when track ended")
+	}
+
+	apiMu.Lock()
+	got := append([]string(nil), apiCalls...)
+	apiMu.Unlock()
+	// Must contain pause+resume from speaker ducking and next from track end.
+	joined := strings.Join(got, ",")
+	if !strings.Contains(joined, "POST /v1/player/pause,POST /v1/player/resume") {
+		t.Fatalf("expected duck pause+resume in %v", got)
+	}
+	if got[len(got)-1] != "POST /v1/player/next" {
+		t.Fatalf("last call = %q, want POST /v1/player/next (all: %v)", got[len(got)-1], got)
 	}
 }

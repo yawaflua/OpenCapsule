@@ -57,7 +57,7 @@ func main() {
 	if os.Getenv("MARUSYA_PLUGIN_HOST") == pluginsdk.HostAgent {
 		setupSpeaker(ctx, p, execRunner{})
 	} else {
-		setupServer(ctx, p)
+		setupServer(ctx, p, execRunner{})
 	}
 	if err := p.Serve(ctx, os.Stdin, os.Stdout); err != nil {
 		log.Fatal(err)
@@ -66,23 +66,27 @@ func main() {
 
 func setupSpeaker(runCtx context.Context, p *pluginsdk.Plugin, runner Runner) {
 	var (
-		cfgMu   sync.RWMutex
-		cfg     = Config{Nikgobd: "nikgobd", PollSeconds: 3}
-		dataDir string
-		lastMu  sync.Mutex
-		lastSt  Status
-		hasLast bool
+		cfgMu     sync.RWMutex
+		cfg       = Config{PollSeconds: 3}
+		pluginDir string
+		dataDir   string
+		lastMu    sync.Mutex
+		lastSt    Status
+		hasLast   bool
 	)
 
-	getConfig := func() (Config, string) {
+	getConfig := func() (Config, string, string) {
 		cfgMu.RLock()
 		defer cfgMu.RUnlock()
-		return cfg, dataDir
+		return cfg, pluginDir, dataDir
 	}
 
 	publishStatus := func(ctx context.Context, force bool) Status {
-		_, dir := getConfig()
+		c, pdir, dir := getConfig()
 		st := ReadStatus(dir)
+		bin := ResolveBin(c, pdir, os.Getenv)
+		st.Installed = bin != ""
+		st.BinPath = bin
 		lastMu.Lock()
 		changed := !hasLast || !lastSt.Equal(st)
 		wasPaired := hasLast && lastSt.Paired
@@ -105,13 +109,10 @@ func setupSpeaker(runCtx context.Context, p *pluginsdk.Plugin, runner Runner) {
 		return st
 	}
 
-	p.OnInit(func(_ context.Context, _ pluginsdk.Init) error {
-		c := Config{Nikgobd: "nikgobd", PollSeconds: 3}
+	p.OnInit(func(_ context.Context, in pluginsdk.Init) error {
+		c := Config{PollSeconds: 3}
 		if err := p.Config(&c); err != nil {
 			return fmt.Errorf("config: %w", err)
-		}
-		if c.Nikgobd == "" {
-			c.Nikgobd = "nikgobd"
 		}
 		if c.PollSeconds < 1 {
 			c.PollSeconds = 3
@@ -119,6 +120,7 @@ func setupSpeaker(runCtx context.Context, p *pluginsdk.Plugin, runner Runner) {
 		dir := ResolveDataDir(c, os.Getenv)
 		cfgMu.Lock()
 		cfg = c
+		pluginDir = in.PluginDir
 		dataDir = dir
 		cfgMu.Unlock()
 
@@ -139,13 +141,29 @@ func setupSpeaker(runCtx context.Context, p *pluginsdk.Plugin, runner Runner) {
 		return nil
 	})
 
+	p.OnEvent(func(ctx context.Context, e pluginsdk.Event) {
+		if e.Kind != pluginsdk.EventState {
+			return
+		}
+		state, _ := e.Data["state"].(string)
+		if state == "" {
+			return
+		}
+		if err := p.Send(ctx, "", WireMessage{Kind: "speaker_state", State: state}); err != nil {
+			p.Log("debug", "send speaker_state: %v", err)
+		}
+	}, pluginsdk.EventState)
+
 	p.OnMessage(func(ctx context.Context, m pluginsdk.Message) {
 		var req WireMessage
 		if err := json.Unmarshal(m.Data, &req); err != nil || req.Kind != "request" {
 			return
 		}
 		go func() {
-			c, _ := getConfig()
+			c, pdir, _ := getConfig()
+			if bin := ResolveBin(c, pdir, os.Getenv); bin != "" {
+				c.Nikgobd = bin
+			}
 			reply := WireMessage{Kind: "reply", ID: req.ID, Action: req.Action}
 			switch req.Action {
 			case "refresh":
@@ -196,19 +214,36 @@ type pendingCall struct {
 type serverHub struct {
 	p       *pluginsdk.Plugin
 	runCtx  context.Context
+	local   *localManager
+	bridge  *audioBridge
 	mu      sync.Mutex
 	status  map[string]Status
 	pending map[string]pendingCall
 	seq     atomic.Uint64
 }
 
-func setupServer(runCtx context.Context, p *pluginsdk.Plugin) *serverHub {
+func setupServer(runCtx context.Context, p *pluginsdk.Plugin, runner Runner) *serverHub {
+	local := newLocalManager(runCtx, runner, p.Log)
 	h := &serverHub{
 		p:       p,
 		runCtx:  runCtx,
+		local:   local,
+		bridge:  newAudioBridge(local, p, p.Log),
 		status:  map[string]Status{},
 		pending: map[string]pendingCall{},
 	}
+
+	p.OnInit(func(_ context.Context, in pluginsdk.Init) error {
+		var c Config
+		if err := p.Config(&c); err != nil {
+			return fmt.Errorf("config: %w", err)
+		}
+		h.local.Configure(in.PluginDir, in.DataDir, c)
+		_, _, _, dataDir := h.local.BridgeInfo()
+		h.bridge.LoadTarget(c.TargetDevice, dataDir)
+		go h.bridge.Run(runCtx)
+		return nil
+	})
 
 	p.OnMessage(func(_ context.Context, m pluginsdk.Message) {
 		var msg WireMessage
@@ -225,6 +260,8 @@ func setupServer(runCtx context.Context, p *pluginsdk.Plugin) *serverHub {
 				h.setStatus(m.Device, *msg.Status)
 			}
 			h.resolve(msg.ID, msg)
+		case "speaker_state":
+			go h.bridge.OnSpeakerState(runCtx, m.Device, msg.State)
 		}
 	})
 
@@ -263,14 +300,15 @@ func setupServer(runCtx context.Context, p *pluginsdk.Plugin) *serverHub {
 		}
 		return map[string]any{
 			"asked_from": c.Device.ID,
+			"server":     h.local.Status(),
 			"speakers":   h.snapshot(),
 		}, nil
 	})
 
 	p.Tool(pluginsdk.ToolSpec{
 		Name: "nikgob_pair",
-		Description: "Pairs and authorizes the music.nikgob agent (nikgobd) on a speaker using an invite ticket " +
-			"(nkm1...) from \"Add device\" in music.nikgob.",
+		Description: "Pairs and authorizes the music.nikgob agent (nikgobd) using an invite ticket " +
+			"(nkm1...) from \"Add device\" in music.nikgob. Pairs the server's nikgobd by default, or a specific speaker if device is provided.",
 		Params: []pluginsdk.Param{
 			{
 				Name:        "ticket",
@@ -281,17 +319,23 @@ func setupServer(runCtx context.Context, p *pluginsdk.Plugin) *serverHub {
 			{
 				Name:        "device",
 				Type:        "string",
-				Description: "Target speaker ID; defaults to the speaker where the command was spoken.",
+				Description: "Target host: \"server\" (default) or a speaker ID.",
 			},
 		},
 	}, func(ctx context.Context, c pluginsdk.Call) (any, error) {
-		device, err := h.pickDevice(ctx, c.String("device"), c.Device.ID)
-		if err != nil {
-			return nil, err
+		target := strings.TrimSpace(c.String("device"))
+		if target == "" || target == "server" {
+			pairCtx, cancel := context.WithTimeout(ctx, 55*time.Second)
+			defer cancel()
+			msg, err := h.local.Pair(pairCtx, c.String("ticket"))
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"device": "server", "message": msg, "status": h.local.Status()}, nil
 		}
 		pairCtx, cancel := context.WithTimeout(ctx, 55*time.Second)
 		defer cancel()
-		reply, err := h.callAgent(pairCtx, device, WireMessage{
+		reply, err := h.callAgent(pairCtx, target, WireMessage{
 			Action: "pair",
 			Ticket: c.String("ticket"),
 		})
@@ -302,7 +346,7 @@ func setupServer(runCtx context.Context, p *pluginsdk.Plugin) *serverHub {
 			return nil, errors.New(reply.Error)
 		}
 		return map[string]any{
-			"device":  device,
+			"device":  target,
 			"message": reply.Message,
 			"status":  reply.Status,
 		}, nil
@@ -320,122 +364,256 @@ func setupServer(runCtx context.Context, p *pluginsdk.Plugin) *serverHub {
 	return h
 }
 
-func (h *serverHub) renderUIPage(ctx context.Context, tokenDevice, issuedToken string) []pluginsdk.UINode {
+func (h *serverHub) renderUIPage(ctx context.Context, tokenTarget, issuedToken string) []pluginsdk.UINode {
+	srvSt := h.local.Status()
 	speakers := h.listSpeakers(ctx)
 	nodes := []pluginsdk.UINode{
-		pluginsdk.UICard("Авторизация music.nikgob",
-			pluginsdk.UIMuted("Привязка агента nikgobd на колонке в домашнюю Межсеть по 6-значному коду или тикету приглашения, а также выпуск API-токена."),
-			pluginsdk.UIRow(pluginsdk.UIButton("Обновить список", "refresh_all", pluginsdk.UIOutlined(), pluginsdk.UISmall())),
-		),
-	}
-	if len(speakers) == 0 {
-		nodes = append(nodes, pluginsdk.UICard("Колонки", pluginsdk.UIMuted("Нет подключённых колонок.")))
-		return nodes
+		h.renderServerCard(srvSt, speakers, tokenTarget == "server", issuedToken),
 	}
 	for _, sp := range speakers {
-		var kids []pluginsdk.UINode
-		st := sp.Status
-		if st == nil {
-			kids = append(kids,
-				pluginsdk.UIRow(
-					pluginsdk.UIBadge("Нет данных от плагина", ""),
-					pluginsdk.UIButton("Обновить", "refresh", pluginsdk.UIOutlined(), pluginsdk.UISmall(), pluginsdk.UIValues(map[string]any{"device": sp.Device})),
-				),
-				pluginsdk.UIMuted("Убедитесь, что плагин nikgob установлен и включён на колонке."),
-			)
-		} else if st.Paired {
-			daemonState := "остановлен"
-			if st.Running {
-				daemonState = "запущен"
-			}
-			kids = append(kids,
-				pluginsdk.UIRow(
-					pluginsdk.UIBadge("Подключено к Межсети", "ok"),
-					pluginsdk.UIButton("Обновить", "refresh", pluginsdk.UIOutlined(), pluginsdk.UISmall(), pluginsdk.UIValues(map[string]any{"device": sp.Device})),
-				),
-				pluginsdk.UIKV("Устройство:", st.Name),
-				pluginsdk.UIKV("Роль:", st.Scope),
-				pluginsdk.UIKV("Демон nikgobd:", daemonState),
-			)
-			if len(st.Members) > 0 {
-				var chips []string
-				for _, m := range st.Members {
-					label := m.Name
-					if label == "" && len(m.Node) >= 8 {
-						label = m.Node[:8]
-					}
-					if m.Kind != "" {
-						label += " (" + m.Kind + ")"
-					}
-					chips = append(chips, label)
-				}
-				kids = append(kids, pluginsdk.UIChips(chips...))
-			}
-		} else if st.PairCode != "" {
-			code := st.PairCode
-			if len(code) == 6 {
-				code = code[:3] + " " + code[3:]
-			}
-			kids = append(kids,
-				pluginsdk.UIRow(
-					pluginsdk.UIBadge("Ожидает привязки", "warn"),
-					pluginsdk.UIButton("Обновить", "refresh", pluginsdk.UIOutlined(), pluginsdk.UISmall(), pluginsdk.UIValues(map[string]any{"device": sp.Device})),
-				),
-				pluginsdk.UICode("Введите этот код в music.nikgob → Настройки → Межсеть → Подключить", code, true),
-			)
-		} else {
-			badgeText := "nikgobd не запущен"
-			if st.Running {
-				badgeText = "Не привязано (код недоступен)"
-			}
-			kids = append(kids,
-				pluginsdk.UIRow(
-					pluginsdk.UIBadge(badgeText, ""),
-					pluginsdk.UIButton("Обновить", "refresh", pluginsdk.UIOutlined(), pluginsdk.UISmall(), pluginsdk.UIValues(map[string]any{"device": sp.Device})),
-				),
-				pluginsdk.UIMuted("Каталог данных: "+st.DataDir+". Привязка по тикету работает и при остановленном демоне."),
-			)
+		if sp.Status == nil || !sp.Status.Installed {
+			continue
 		}
-
-		if tokenDevice == sp.Device && issuedToken != "" {
-			kids = append(kids, pluginsdk.UICode("Выпущенный API-токен (показывается один раз)", issuedToken, true))
-		}
-
-		pairForm := pluginsdk.UIForm("pair", "Привязать по тикету",
-			pluginsdk.UIInput("ticket", "Тикет приглашения", "nkm1... или команда nikgobd pair ...", ""),
-		)
-		pairForm.Values = map[string]any{"device": sp.Device}
-
-		tokForm := pluginsdk.UIForm("token", "Создать токен",
-			pluginsdk.UIInput("name", "Имя токена", "Маруся", "Маруся"),
-			pluginsdk.UIGrid(2,
-				pluginsdk.UISelect("preset", "Права", "control",
-					pluginsdk.UIOption{Value: "control", Label: "control (управление)"},
-					pluginsdk.UIOption{Value: "full", Label: "full (полный)"},
-					pluginsdk.UIOption{Value: "read", Label: "read (чтение)"},
-				),
-				pluginsdk.UISelect("actor", "Роль", "assistant",
-					pluginsdk.UIOption{Value: "assistant", Label: "assistant"},
-					pluginsdk.UIOption{Value: "agent", Label: "agent"},
-					pluginsdk.UIOption{Value: "owner", Label: "owner"},
-					pluginsdk.UIOption{Value: "guest", Label: "guest"},
-				),
-			),
-		)
-		tokForm.Values = map[string]any{"device": sp.Device}
-
-		kids = append(kids,
-			pluginsdk.UIDivider(),
-			pairForm,
-			pluginsdk.UIDetails("Выпустить API-токен (только при остановленном nikgobd)", tokForm),
-		)
-		nodes = append(nodes, pluginsdk.UICard(sp.Device, kids...))
+		nodes = append(nodes, h.renderSpeakerCard(sp, tokenTarget == sp.Device, issuedToken))
 	}
 	return nodes
 }
 
+func (h *serverHub) renderServerCard(st Status, speakers []speakerView, showToken bool, issuedToken string) pluginsdk.UINode {
+	var kids []pluginsdk.UINode
+	kids = append(kids, pluginsdk.UIMuted("Демон music.nikgob (nikgobd) на сервере Маруси: автоматическая установка с GitHub Releases, запуск и привязка в Межсеть прямо из панели."))
+
+	if !st.Installed {
+		kids = append(kids,
+			pluginsdk.UIRow(
+				pluginsdk.UIBadge("Не установлен", "warn"),
+				pluginsdk.UIButton("Установить nikgobd с GitHub", "install_local", pluginsdk.UIPrimary()),
+			),
+		)
+		if st.LastError != "" {
+			kids = append(kids, pluginsdk.UIAlert(st.LastError, "error"))
+		}
+		return pluginsdk.UICard("music.nikgob (сервер)", kids...)
+	}
+
+	var statusBadge pluginsdk.UINode
+	switch {
+	case st.Paired:
+		statusBadge = pluginsdk.UIBadge("Подключено к Межсети", "ok")
+	case st.PairCode != "":
+		statusBadge = pluginsdk.UIBadge("Ожидает привязки", "warn")
+	case st.Running:
+		statusBadge = pluginsdk.UIBadge("Запущен (не привязан)", "info")
+	default:
+		statusBadge = pluginsdk.UIBadge("Остановлен", "")
+	}
+
+	var toggleBtn pluginsdk.UINode
+	if st.Running {
+		toggleBtn = pluginsdk.UIButton("Остановить", "stop_local", pluginsdk.UIOutlined(), pluginsdk.UISmall())
+	} else {
+		toggleBtn = pluginsdk.UIButton("Запустить", "start_local", pluginsdk.UIPrimary(), pluginsdk.UISmall())
+	}
+
+	kids = append(kids,
+		pluginsdk.UIRow(
+			statusBadge,
+			toggleBtn,
+			pluginsdk.UIButton("Обновить", "refresh_all", pluginsdk.UIOutlined(), pluginsdk.UISmall()),
+			pluginsdk.UIButton("Обновить nikgobd", "install_local", pluginsdk.UITonal(), pluginsdk.UISmall()),
+		),
+	)
+	if st.LastError != "" {
+		kids = append(kids, pluginsdk.UIAlert(st.LastError, "error"))
+	}
+
+	if st.Paired {
+		daemonState := "остановлен"
+		if st.Running {
+			daemonState = "запущен"
+		}
+		kids = append(kids,
+			pluginsdk.UIKV("Устройство:", st.Name),
+			pluginsdk.UIKV("Роль:", st.Scope),
+			pluginsdk.UIKV("Демон nikgobd:", daemonState),
+		)
+		if len(st.Members) > 0 {
+			var chips []string
+			for _, m := range st.Members {
+				label := m.Name
+				if label == "" && len(m.Node) >= 8 {
+					label = m.Node[:8]
+				}
+				if m.Kind != "" {
+					label += " (" + m.Kind + ")"
+				}
+				chips = append(chips, label)
+			}
+			kids = append(kids, pluginsdk.UIChips(chips...))
+		}
+	} else if st.PairCode != "" {
+		code := st.PairCode
+		if len(code) == 6 {
+			code = code[:3] + " " + code[3:]
+		}
+		kids = append(kids, pluginsdk.UICode("Введите этот код в music.nikgob → Настройки → Межсеть → Подключить", code, true))
+	} else {
+		kids = append(kids, pluginsdk.UIMuted("Каталог данных: "+st.DataDir+". Запустите nikgobd, чтобы получить 6-значный код, или вставьте тикет приглашения ниже."))
+	}
+
+	if showToken && issuedToken != "" {
+		kids = append(kids, pluginsdk.UICode("Выпущенный API-токен (показывается один раз)", issuedToken, true))
+	}
+
+	// Audio bridge status and speaker selector.
+	br := h.bridge.Snapshot()
+	opts := []pluginsdk.UIOption{{Value: "", Label: "Авто (единственная подключённая колонка)"}}
+	for _, sp := range speakers {
+		opts = append(opts, pluginsdk.UIOption{Value: sp.Device, Label: sp.Device})
+	}
+	bridgeStatus := "ожидает запуска nikgobd"
+	if br.Connected {
+		bridgeStatus = "подключён (" + br.StreamBase + ")"
+	}
+	kids = append(kids, pluginsdk.UIDivider(), pluginsdk.UIHeading("Вывод звука на колонку"))
+	kids = append(kids, pluginsdk.UIKV("Аудио-мост:", bridgeStatus))
+	if br.Current.Track != nil && br.Current.Track.Title != "" {
+		artist := strings.Join(br.Current.Track.Artists, ", ")
+		label := br.Current.Track.Title
+		if artist != "" {
+			label = artist + " — " + label
+		}
+		kids = append(kids, pluginsdk.UIKV("Сейчас в nikgobd:", label+" ("+br.Current.Status+")"))
+	}
+	if br.LastError != "" {
+		kids = append(kids, pluginsdk.UIAlert("Аудио-мост: "+br.LastError, "error"))
+	}
+	kids = append(kids, pluginsdk.UIForm("set_target", "Сохранить колонку",
+		pluginsdk.UISelect("target_device", "Колонка для воспроизведения", br.TargetDevice, opts...),
+	))
+
+	pairForm := pluginsdk.UIForm("pair_local", "Привязать по тикету",
+		pluginsdk.UIInput("ticket", "Тикет приглашения", "nkm1... или команда nikgobd pair ...", ""),
+	)
+	tokForm := pluginsdk.UIForm("token_local", "Создать токен",
+		pluginsdk.UIInput("name", "Имя токена", "Маруся", "Маруся"),
+		pluginsdk.UIGrid(2,
+			pluginsdk.UISelect("preset", "Права", "control",
+				pluginsdk.UIOption{Value: "control", Label: "control (управление)"},
+				pluginsdk.UIOption{Value: "full", Label: "full (полный)"},
+				pluginsdk.UIOption{Value: "read", Label: "read (чтение)"},
+			),
+			pluginsdk.UISelect("actor", "Роль", "assistant",
+				pluginsdk.UIOption{Value: "assistant", Label: "assistant"},
+				pluginsdk.UIOption{Value: "agent", Label: "agent"},
+				pluginsdk.UIOption{Value: "owner", Label: "owner"},
+				pluginsdk.UIOption{Value: "guest", Label: "guest"},
+			),
+		),
+	)
+
+	kids = append(kids,
+		pluginsdk.UIDivider(),
+		pairForm,
+		pluginsdk.UIDetails("Выпустить API-токен", tokForm),
+	)
+	return pluginsdk.UICard("music.nikgob (сервер)", kids...)
+}
+
+func (h *serverHub) renderSpeakerCard(sp speakerView, showToken bool, issuedToken string) pluginsdk.UINode {
+	st := sp.Status
+	var kids []pluginsdk.UINode
+	if st.Paired {
+		daemonState := "остановлен"
+		if st.Running {
+			daemonState = "запущен"
+		}
+		kids = append(kids,
+			pluginsdk.UIRow(
+				pluginsdk.UIBadge("Подключено к Межсети", "ok"),
+				pluginsdk.UIButton("Обновить", "refresh", pluginsdk.UIOutlined(), pluginsdk.UISmall(), pluginsdk.UIValues(map[string]any{"device": sp.Device})),
+			),
+			pluginsdk.UIKV("Устройство:", st.Name),
+			pluginsdk.UIKV("Роль:", st.Scope),
+			pluginsdk.UIKV("Демон nikgobd:", daemonState),
+		)
+	} else if st.PairCode != "" {
+		code := st.PairCode
+		if len(code) == 6 {
+			code = code[:3] + " " + code[3:]
+		}
+		kids = append(kids,
+			pluginsdk.UIRow(
+				pluginsdk.UIBadge("Ожидает привязки", "warn"),
+				pluginsdk.UIButton("Обновить", "refresh", pluginsdk.UIOutlined(), pluginsdk.UISmall(), pluginsdk.UIValues(map[string]any{"device": sp.Device})),
+			),
+			pluginsdk.UICode("Введите этот код в music.nikgob → Настройки → Межсеть → Подключить", code, true),
+		)
+	} else {
+		kids = append(kids,
+			pluginsdk.UIRow(
+				pluginsdk.UIBadge("nikgobd не запущен", ""),
+				pluginsdk.UIButton("Обновить", "refresh", pluginsdk.UIOutlined(), pluginsdk.UISmall(), pluginsdk.UIValues(map[string]any{"device": sp.Device})),
+			),
+			pluginsdk.UIMuted("Каталог данных: "+st.DataDir),
+		)
+	}
+	if showToken && issuedToken != "" {
+		kids = append(kids, pluginsdk.UICode("Выпущенный API-токен (показывается один раз)", issuedToken, true))
+	}
+	pairForm := pluginsdk.UIForm("pair", "Привязать по тикету",
+		pluginsdk.UIInput("ticket", "Тикет приглашения", "nkm1... или команда nikgobd pair ...", ""),
+	)
+	pairForm.Values = map[string]any{"device": sp.Device}
+	kids = append(kids, pluginsdk.UIDivider(), pairForm)
+	return pluginsdk.UICard("Колонка "+sp.Device, kids...)
+}
+
 func (h *serverHub) handleUIAction(ctx context.Context, a pluginsdk.PageActionParams) pluginsdk.PageActionResult {
 	switch a.Action {
+	case "install_local":
+		ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		msg, err := h.local.Install(ictx)
+		if err != nil {
+			return pluginsdk.PageActionResult{Error: err.Error(), Nodes: h.renderUIPage(ctx, "", "")}
+		}
+		return pluginsdk.PageActionResult{Nodes: h.renderUIPage(ctx, "", ""), Toast: msg}
+	case "start_local":
+		if err := h.local.Start(); err != nil {
+			return pluginsdk.PageActionResult{Error: err.Error(), Nodes: h.renderUIPage(ctx, "", "")}
+		}
+		return pluginsdk.PageActionResult{Nodes: h.renderUIPage(ctx, "", ""), Toast: "nikgobd запущен"}
+	case "stop_local":
+		h.local.Stop()
+		return pluginsdk.PageActionResult{Nodes: h.renderUIPage(ctx, "", ""), Toast: "nikgobd остановлен"}
+	case "set_target":
+		h.bridge.SetTargetDevice(a.String("target_device"))
+		return pluginsdk.PageActionResult{Nodes: h.renderUIPage(ctx, "", ""), Toast: "Колонка для вывода звука сохранена"}
+	case "pair_local":
+		ticket := a.String("ticket")
+		if _, err := ExtractTicket(ticket); err != nil {
+			return pluginsdk.PageActionResult{Error: err.Error()}
+		}
+		pctx, cancel := context.WithTimeout(ctx, 55*time.Second)
+		defer cancel()
+		msg, err := h.local.Pair(pctx, ticket)
+		if err != nil {
+			return pluginsdk.PageActionResult{Error: err.Error(), Nodes: h.renderUIPage(ctx, "", "")}
+		}
+		return pluginsdk.PageActionResult{Nodes: h.renderUIPage(ctx, "", ""), Toast: msg}
+	case "token_local":
+		name := a.String("name")
+		if strings.TrimSpace(name) == "" {
+			return pluginsdk.PageActionResult{Error: "Укажите имя токена"}
+		}
+		tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		tok, err := h.local.CreateToken(tctx, name, a.String("preset"), a.String("actor"))
+		if err != nil {
+			return pluginsdk.PageActionResult{Error: err.Error(), Nodes: h.renderUIPage(ctx, "", "")}
+		}
+		return pluginsdk.PageActionResult{Nodes: h.renderUIPage(ctx, "server", tok), Toast: "API-токен выпущен"}
 	case "refresh_all":
 		for _, sp := range h.listSpeakers(ctx) {
 			rctx, cancel := context.WithTimeout(ctx, 4*time.Second)

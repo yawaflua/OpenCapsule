@@ -1,6 +1,63 @@
 import { describe, expect, test } from 'bun:test'
 import { formatBytes, initials, isModerator, projectStatus, slugify } from './utils'
 import { setLocale, translate } from './lib/i18n'
+import { parsePluginArchive } from './lib/zip'
+
+function makeStoredZip(files: Record<string, string>): ArrayBuffer {
+  const enc = new TextEncoder()
+  const localParts: Uint8Array[] = []
+  const centralParts: Uint8Array[] = []
+  let offset = 0
+
+  for (const [name, content] of Object.entries(files)) {
+    const nameBytes = enc.encode(name)
+    const dataBytes = enc.encode(content)
+    const local = new Uint8Array(30 + nameBytes.length + dataBytes.length)
+    const lv = new DataView(local.buffer)
+    lv.setUint32(0, 0x04034b50, true)
+    lv.setUint16(4, 20, true)
+    lv.setUint16(8, 0, true)
+    lv.setUint32(18, dataBytes.length, true)
+    lv.setUint32(22, dataBytes.length, true)
+    lv.setUint16(26, nameBytes.length, true)
+    local.set(nameBytes, 30)
+    local.set(dataBytes, 30 + nameBytes.length)
+    localParts.push(local)
+
+    const central = new Uint8Array(46 + nameBytes.length)
+    const cv = new DataView(central.buffer)
+    cv.setUint32(0, 0x02014b50, true)
+    cv.setUint16(4, 20, true)
+    cv.setUint16(6, 20, true)
+    cv.setUint16(10, 0, true)
+    cv.setUint32(20, dataBytes.length, true)
+    cv.setUint32(24, dataBytes.length, true)
+    cv.setUint16(28, nameBytes.length, true)
+    cv.setUint32(42, offset, true)
+    central.set(nameBytes, 46)
+    centralParts.push(central)
+
+    offset += local.length
+  }
+
+  const cdSize = centralParts.reduce((sum, p) => sum + p.length, 0)
+  const eocd = new Uint8Array(22)
+  const ev = new DataView(eocd.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, centralParts.length, true)
+  ev.setUint16(10, centralParts.length, true)
+  ev.setUint32(12, cdSize, true)
+  ev.setUint32(16, offset, true)
+
+  const total = offset + cdSize + eocd.length
+  const out = new Uint8Array(total)
+  let pos = 0
+  for (const p of [...localParts, ...centralParts, eocd]) {
+    out.set(p, pos)
+    pos += p.length
+  }
+  return out.buffer
+}
 
 setLocale('ru')
 
@@ -39,5 +96,23 @@ describe('domain presentation helpers', () => {
   test('builds compact project initials', () => {
     expect(initials('bridge')).toBe('BR')
     expect(initials('')).toBe('BM')
+  })
+
+  test('parses plugin.json and README.md from ZIP archives', async () => {
+    const zip = makeStoredZip({
+      'plugin.json': JSON.stringify({
+        id: 'nikgob',
+        version: '0.2.5',
+        description: 'music.nikgob integration',
+        server: { command: ['./nikgob-server'] },
+        agent: { command: ['./nikgob-agent'] },
+      }),
+      'README.md': '# NikGob\n',
+    })
+    const parsed = await parsePluginArchive(zip)
+    expect(parsed.id).toBe('nikgob')
+    expect(parsed.version).toBe('0.2.5')
+    expect(parsed.environment).toBe('PLUGIN_ENVIRONMENT_BOTH')
+    expect(parsed.readme).toBe('# NikGob\n')
   })
 })

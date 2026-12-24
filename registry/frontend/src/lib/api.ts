@@ -209,6 +209,21 @@ export const api = {
       body: JSON.stringify(input),
     })
   },
+  updateVersionMetadata(
+    projectId: string,
+    versionId: string,
+    metadata: { description?: string; licenses?: string[]; authors?: string[] },
+    fields: string[],
+  ) {
+    const params = new URLSearchParams(fields.map((field) => ['updateMask.paths', field]))
+    return request<ProjectVersion>(
+      `/v1/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/metadata?${params}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(metadata),
+      },
+    )
+  },
   submitProject(projectId: string, comment: string) {
     return request<ProjectReviewRequest>(`/v1/projects/${encodeURIComponent(projectId)}:submit`, {
       method: 'POST',

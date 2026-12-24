@@ -10,7 +10,7 @@ ARG VITE_SITE_URL=https://marusya.ywfl.dev
 ENV VITE_SITE_URL=$VITE_SITE_URL VITE_API_BASE_URL=
 RUN bun run build
 
-FROM golang:1.25.8-alpine AS api
+FROM golang:1.26-alpine AS api
 WORKDIR /src
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
