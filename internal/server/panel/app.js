@@ -1066,7 +1066,7 @@ function renderSettings() {
   $("#set-kws").checked = !!s.kws_enabled;
   renderKWS();
   $("#wake-hint").textContent = state.info.wake
-    ? "Русские слова ищет Vosk (быстро), остальные (иврит, латиница) ищет Whisper. Пустое поле — слушать только кнопку и штатный детектор колонки."
+    ? "Русские слова ищет Vosk (быстро), остальные (латиница и другие языки) ищет Whisper. Пустое поле — слушать только кнопку и штатный детектор колонки."
     : "Распознаватель на сервере не подключён: задайте MARUSYA_WAKE_URL и запустите контейнер marusya-wake.";
   $("#voices").replaceChildren(...state.info.voices.map((v) => el("option", { value: v })));
   if (!$("#timezones").children.length && Intl.supportedValuesOf) {

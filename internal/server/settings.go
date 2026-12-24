@@ -314,7 +314,7 @@ func parseLanguages(list, primary string) ([]string, error) {
 			continue
 		}
 		if !languageRE.MatchString(l) {
-			return nil, fmt.Errorf("язык %q не похож на код BCP-47, например he-IL", l)
+			return nil, fmt.Errorf("язык %q не похож на код BCP-47, например en-US", l)
 		}
 		seen[strings.ToLower(l)] = true
 		out = append(out, l)

@@ -254,10 +254,10 @@ type Hello struct {
 	Capabilities []Action `json:"capabilities,omitempty"`
 	// Language is a BCP-47 language code, e.g. "ru-RU".
 	Language string `json:"language,omitempty"`
-	// Location is where the speaker is, e.g. "Ashdod". Used for the time
+	// Location is where the speaker is, e.g. "London". Used for the time
 	// and the weather.
 	Location string `json:"location,omitempty"`
-	// TimeZone is the IANA time zone of the speaker, e.g. "Asia/Jerusalem".
+	// TimeZone is the IANA time zone of the speaker, e.g. "UTC".
 	TimeZone string `json:"timezone,omitempty"`
 	// Features lists the optional protocol extensions the device supports.
 	Features []Feature `json:"features,omitempty"`
