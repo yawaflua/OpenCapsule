@@ -83,6 +83,9 @@ func (a *Agent) features() []models.Feature {
 	if a.catalogEnabled() {
 		fs = append(fs, models.FeatureCatalogPlugins)
 	}
+	if a.cfg.KWSSwitch != nil {
+		fs = append(fs, models.FeatureOnDeviceKWS)
+	}
 	return fs
 }
 

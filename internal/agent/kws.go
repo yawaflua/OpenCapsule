@@ -35,11 +35,13 @@ const (
 )
 
 // kwsDir is where the spotter binary and model live on the speaker.
+// Defaults to tmpfs alongside the agent binary to avoid wearing or filling
+// the speaker's small flash partition.
 func (a *Agent) kwsDir() string {
 	if a.cfg.KWSFilesDir != "" {
 		return a.cfg.KWSFilesDir
 	}
-	return "/etc/capsule/wakeword"
+	return "/tmp/marusya/kws"
 }
 
 // applyKWS reacts to the KWS offer in Ready: enabled downloads the
@@ -50,14 +52,16 @@ func (a *Agent) applyKWS(ctx context.Context, info *models.KWSInfo) {
 	if a.cfg.KWSSwitch == nil {
 		return
 	}
-	if info == nil || !info.Enabled {
-		a.cfg.KWSSwitch.Set(nil)
-		return
-	}
 
 	a.kwsMu.Lock()
 	if a.kwsCancel != nil {
 		a.kwsCancel()
+		a.kwsCancel = nil
+	}
+	if info == nil || !info.Enabled {
+		a.kwsMu.Unlock()
+		a.cfg.KWSSwitch.Set(nil, "")
+		return
 	}
 	dctx, cancel := context.WithTimeout(ctx, kwsDownloadTimeout)
 	a.kwsCancel = cancel
@@ -67,7 +71,9 @@ func (a *Agent) applyKWS(ctx context.Context, info *models.KWSInfo) {
 	bin := filepath.Join(dir, "kws")
 	model := filepath.Join(dir, "model.bin")
 	go func() {
-		if err := a.ensureKWSFiles(dctx, dir, info); err != nil {
+		defer cancel()
+		binSHA, modelSHA, err := a.ensureKWSFiles(dctx, dir, info)
+		if err != nil {
 			if dctx.Err() == nil {
 				a.log.Error("on-device wake word: cannot prepare spotter", "err", err)
 			}
@@ -76,31 +82,36 @@ func (a *Agent) applyKWS(ctx context.Context, info *models.KWSInfo) {
 		if dctx.Err() != nil {
 			return
 		}
-		a.cfg.KWSSwitch.Set([]string{bin, "detect", "--rate", "16000", "--sp-threshold", "0.2", "--model", model})
-		a.log.Info("on-device wake word enabled", "binary", bin, "model_sha256", info.ModelSHA256)
+		a.cfg.KWSSwitch.Set(
+			[]string{bin, "detect", "--rate", "16000", "--sp-threshold", "0.2", "--model", model},
+			binSHA+":"+modelSHA,
+		)
+		a.log.Info("on-device wake word enabled", "binary", bin, "binary_sha256", binSHA[:min(12, len(binSHA))], "model_sha256", modelSHA[:min(12, len(modelSHA))])
 	}()
 }
 
-func (a *Agent) ensureKWSFiles(ctx context.Context, dir string, info *models.KWSInfo) error {
+func (a *Agent) ensureKWSFiles(ctx context.Context, dir string, info *models.KWSInfo) (binSHA, modelSHA string, err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return "", "", err
 	}
 	binURL, err := kwsURL(a.cfg.ServerURL, "/v1/kws/"+runtime.GOARCH)
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	if err := fetchKWSFile(ctx, binURL, filepath.Join(dir, "kws"), a.cfg.Token, "", kwsBinaryMax, 0o755); err != nil {
-		return fmt.Errorf("kws binary: %w", err)
+	binSHA, err = fetchKWSFile(ctx, binURL, filepath.Join(dir, "kws"), a.cfg.Token, "", kwsBinaryMax, 0o755)
+	if err != nil {
+		return "", "", fmt.Errorf("kws binary: %w", err)
 	}
 	modelURL, err := kwsURL(a.cfg.ServerURL, "/v1/kws/model")
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	if err := fetchKWSFile(ctx, modelURL, filepath.Join(dir, "model.bin"), a.cfg.Token,
-		info.ModelSHA256, kwsModelMax, 0o644); err != nil {
-		return fmt.Errorf("kws model: %w", err)
+	modelSHA, err = fetchKWSFile(ctx, modelURL, filepath.Join(dir, "model.bin"), a.cfg.Token,
+		info.ModelSHA256, kwsModelMax, 0o644)
+	if err != nil {
+		return "", "", fmt.Errorf("kws model: %w", err)
 	}
-	return nil
+	return binSHA, modelSHA, nil
 }
 
 // kwsURL derives a kws file URL from the stream URL, like
@@ -127,7 +138,8 @@ func kwsURL(streamURL, suffix string) (string, error) {
 // fetchKWSFile downloads url to dest unless dest already has the wanted
 // hash (or the server answers 304 to our ETag). The download is verified
 // against the response ETag and, when set, wantSHA, and lands atomically.
-func fetchKWSFile(ctx context.Context, url, dest, token, wantSHA string, maxBytes int64, perm os.FileMode) error {
+// It returns the verified SHA-256 hex digest of dest on disk.
+func fetchKWSFile(ctx context.Context, url, dest, token, wantSHA string, maxBytes int64, perm os.FileMode) (string, error) {
 	have := ""
 	if _, err := os.Stat(dest); err == nil {
 		if h, err := selfupdate.FileHash(dest); err == nil {
@@ -135,13 +147,14 @@ func fetchKWSFile(ctx context.Context, url, dest, token, wantSHA string, maxByte
 		}
 	}
 	if wantSHA != "" && have == wantSHA {
-		return nil
+		return have, nil
 	}
 
+	client := &http.Client{Timeout: kwsDownloadTimeout}
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if have != "" {
 			req.Header.Set("If-None-Match", selfupdate.ETag(have))
@@ -149,30 +162,30 @@ func fetchKWSFile(ctx context.Context, url, dest, token, wantSHA string, maxByte
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		resp, err := (&http.Client{Timeout: kwsDownloadTimeout}).Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
-			return err
+			return "", err
 		}
 		switch resp.StatusCode {
 		case http.StatusNotModified:
 			resp.Body.Close()
 			if wantSHA == "" || have == wantSHA {
-				return nil
+				return have, nil
 			}
 			have = "" // server file differs from the advertised hash: refetch plainly
 			continue
 		case http.StatusOK:
 		default:
 			resp.Body.Close()
-			return fmt.Errorf("%s: %s", url, resp.Status)
+			return "", fmt.Errorf("%s: %s", url, resp.Status)
 		}
 
 		tmp, err := os.CreateTemp(filepath.Dir(dest), ".kws-*")
 		if err != nil {
 			resp.Body.Close()
-			return err
+			return "", err
 		}
-		defer os.Remove(tmp.Name())
+		tmpPath := tmp.Name()
 		h := sha256.New()
 		n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxBytes+1))
 		resp.Body.Close()
@@ -180,22 +193,31 @@ func fetchKWSFile(ctx context.Context, url, dest, token, wantSHA string, maxByte
 			err = cerr
 		}
 		if err != nil {
-			return err
+			os.Remove(tmpPath)
+			return "", err
 		}
 		got := hex.EncodeToString(h.Sum(nil))
 		if etag := strings.Trim(resp.Header.Get("ETag"), `"`); etag != "" && etag != got {
-			return fmt.Errorf("%s: download is corrupt: sha256 %s, want %s", url, got, etag)
+			os.Remove(tmpPath)
+			return "", fmt.Errorf("%s: download is corrupt: sha256 %s, want %s", url, got, etag)
 		}
 		if wantSHA != "" && got != wantSHA {
-			return fmt.Errorf("%s: download is corrupt: sha256 %s, want %s", url, got, wantSHA)
+			os.Remove(tmpPath)
+			return "", fmt.Errorf("%s: download is corrupt: sha256 %s, want %s", url, got, wantSHA)
 		}
 		if n == 0 || n > maxBytes {
-			return fmt.Errorf("%s: bad size %d", url, n)
+			os.Remove(tmpPath)
+			return "", fmt.Errorf("%s: bad size %d", url, n)
 		}
-		if err := os.Chmod(tmp.Name(), perm); err != nil {
-			return err
+		if err := os.Chmod(tmpPath, perm); err != nil {
+			os.Remove(tmpPath)
+			return "", err
 		}
-		return os.Rename(tmp.Name(), dest)
+		if err := os.Rename(tmpPath, dest); err != nil {
+			os.Remove(tmpPath)
+			return "", err
+		}
+		return got, nil
 	}
-	return fmt.Errorf("%s: stale cache", url)
+	return "", fmt.Errorf("%s: stale cache", url)
 }

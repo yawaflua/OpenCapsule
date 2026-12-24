@@ -17,7 +17,7 @@ import (
 // be swapped at runtime with [Switchable.Set] — including to nothing,
 // which stops the spotter. It always wants audio so the [wakeword.Multi]
 // fan-out keeps a tap open for it; while no command is set the frames
-// are simply dropped by the unresolved tap buffer.
+// are drained and discarded so they do not pile up in the tap buffer.
 type Switchable struct {
 	// Cooldown suppresses repeated detections of the same utterance.
 	Cooldown time.Duration
@@ -25,6 +25,7 @@ type Switchable struct {
 
 	mu      sync.Mutex
 	cmd     []string
+	version string
 	changed chan struct{}
 }
 
@@ -35,12 +36,14 @@ func NewSwitchable(cooldown time.Duration, logger *slog.Logger) *Switchable {
 	return &Switchable{Cooldown: cooldown, Logger: logger, changed: make(chan struct{}, 1)}
 }
 
-// Set replaces the spotter command; nil or empty stops the spotter. It is
-// safe to call concurrently with Run, and re-setting the command that is
-// already running is a no-op.
-func (s *Switchable) Set(cmd []string) {
+// Set replaces the spotter command; nil or empty stops the spotter. version
+// identifies the underlying binary/model revision: changing either cmd or
+// version restarts the running process, while re-applying the same cmd and
+// version is a no-op. Safe to call concurrently with Run.
+func (s *Switchable) Set(cmd []string, version string) {
 	s.mu.Lock()
 	s.cmd = append([]string(nil), cmd...)
+	s.version = version
 	if s.changed == nil {
 		s.changed = make(chan struct{}, 1)
 	}
@@ -52,10 +55,10 @@ func (s *Switchable) Set(cmd []string) {
 	}
 }
 
-func (s *Switchable) current() []string {
+func (s *Switchable) current() ([]string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.cmd...)
+	return append([]string(nil), s.cmd...), s.version
 }
 
 // WantsAudio implements [wakeword.Detector].
@@ -71,14 +74,18 @@ func (s *Switchable) Run(ctx context.Context, audio <-chan []byte, out chan<- wa
 	s.mu.Unlock()
 
 	for {
-		cmd := s.current()
+		cmd, version := s.current()
 		if len(cmd) == 0 {
 			select {
 			case <-ctx.Done():
 				return nil
+			case _, ok := <-audio:
+				if !ok {
+					audio = nil
+				}
 			case <-changed:
-				continue
 			}
+			continue
 		}
 
 		inner := &Detector{Command: cmd, Cooldown: s.Cooldown, Logger: s.Logger}
@@ -98,10 +105,22 @@ func (s *Switchable) Run(ctx context.Context, audio <-chan []byte, out chan<- wa
 				if s.Logger != nil && err != nil {
 					s.Logger.Error("switchable wake word detector exited, restarting", "cmd", cmd[0], "err", err)
 				}
+				// Back off briefly before restarting if inner.Run ever exits
+				// without ctx cancellation.
+				t := time.NewTimer(2 * time.Second)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return nil
+				case <-changed:
+					t.Stop()
+				case <-t.C:
+				}
 				break wait
 			case <-changed:
-				if slices.Equal(s.current(), cmd) {
-					continue wait // same spotter re-applied: keep it running
+				nextCmd, nextVer := s.current()
+				if slices.Equal(nextCmd, cmd) && nextVer == version {
+					continue wait // same spotter and revision: keep it running
 				}
 				cancel()
 				<-errCh

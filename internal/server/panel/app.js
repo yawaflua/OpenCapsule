@@ -1008,6 +1008,9 @@ function renderKWS() {
   t += k.model_present
     ? ` Модель загружена: ${(k.model_sha256 || "").slice(0, 12)}…, ${(k.model_size / 1048576).toFixed(1)} МБ.`
     : " Модель не загружена — выберите свой model.bin ниже.";
+  if (state.info.settings.kws_enabled && (!k.binary_present || !k.model_present)) {
+    t += " Локальный споттер включится только когда на сервере есть и бинарь, и модель (до этого работает серверный).";
+  }
   out.textContent = t;
 }
 

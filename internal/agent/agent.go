@@ -85,7 +85,7 @@ type Config struct {
 	// kws.go). Nil disables the on-device offer.
 	KWSSwitch *exec.Switchable
 	// KWSFilesDir holds the downloaded spotter binary and model.
-	// Empty defaults to /etc/capsule/wakeword.
+	// Empty defaults to /tmp/marusya/kws.
 	KWSFilesDir string
 	// OnConnected, if set, runs in its own goroutine after every
 	// (re)connection to the server, with a context ending on disconnect.

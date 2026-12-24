@@ -234,13 +234,11 @@ func New(cfg Config) *Server {
 	s.defaults = cfg.defaultSettings()
 	s.settings = s.defaults
 	if cfg.SettingsFile != "" {
-		o, present, err := loadOverrides(cfg.SettingsFile)
+		o, err := loadOverrides(cfg.SettingsFile)
 		if err != nil {
 			cfg.Logger.Error("load settings; using defaults", "err", err)
 		}
-		if present {
-			s.settings = applyOverrides(s.defaults, o)
-		}
+		s.settings = applyOverrides(s.defaults, o)
 		if t, ok := provider.AsTuner(cfg.Provider); ok {
 			t.Tune(provider.Tuning{Model: s.settings.Model, Voice: s.settings.Voice})
 		}
@@ -369,6 +367,12 @@ func (fh *fileHashes) get(path string) (string, error) {
 	}
 	fh.m[path] = fileHash{size: st.Size(), mod: st.ModTime(), hash: hash}
 	return hash, nil
+}
+
+func (fh *fileHashes) invalidate(path string) {
+	fh.mu.Lock()
+	delete(fh.m, path)
+	fh.mu.Unlock()
 }
 
 // handleMedia streams the sound of a video or stream as PCM, see

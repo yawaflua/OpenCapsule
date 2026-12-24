@@ -37,12 +37,18 @@ type kwsStatus struct {
 	BinaryPresent bool `json:"binary_present"`
 }
 
+func (s *Server) kwsBinaryPresent() bool {
+	if s.cfg.AgentDir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(s.cfg.AgentDir, "kws-linux-arm64"))
+	return err == nil
+}
+
 func (s *Server) kwsStatus() kwsStatus {
-	st := kwsStatus{Enabled: s.Settings().KWSEnabled}
-	if s.cfg.AgentDir != "" {
-		if _, err := os.Stat(filepath.Join(s.cfg.AgentDir, "kws-linux-arm64")); err == nil {
-			st.BinaryPresent = true
-		}
+	st := kwsStatus{
+		Enabled:       s.Settings().KWSEnabled,
+		BinaryPresent: s.kwsBinaryPresent(),
 	}
 	if p := s.cfg.KWSModelFile; p != "" {
 		if fi, err := os.Stat(p); err == nil {
@@ -69,19 +75,33 @@ func (s *Server) kwsModelSHA() string {
 	return h
 }
 
-// kwsInfo fills models.Ready.KWS for a freshly connected device.
-func (s *Server) kwsInfo() *models.KWSInfo {
+// kwsReady reports whether on-device KWS is enabled and both the spotter
+// binary and the model are present on the server.
+func (s *Server) kwsReady() bool {
+	return s.Settings().KWSEnabled && s.kwsBinaryPresent() && s.kwsModelSHA() != ""
+}
+
+// kwsInfoFor fills models.Ready.KWS for a freshly connected device. Older
+// agents without FeatureOnDeviceKWS receive nil.
+func (s *Server) kwsInfoFor(d *deviceSession) *models.KWSInfo {
+	if !d.supportsFeature(models.FeatureOnDeviceKWS) {
+		return nil
+	}
+	sha := s.kwsModelSHA()
 	return &models.KWSInfo{
-		Enabled:     s.Settings().KWSEnabled,
-		ModelSHA256: s.kwsModelSHA(),
+		Enabled:     s.Settings().KWSEnabled && s.kwsBinaryPresent() && sha != "",
+		ModelSHA256: sha,
 	}
 }
 
-// kickKWSDevices drops every speaker connection so the agents reconnect
-// and pick up the current KWS offer (and a changed model) right away.
+// kickKWSDevices asks every KWS-capable speaker to reconnect (once idle) so
+// agents pick up the current KWS offer or updated model right away without
+// cutting off an active turn.
 func (s *Server) kickKWSDevices(reason string) {
 	for _, d := range s.sessions() {
-		_ = d.conn.Close(reason)
+		if d.supportsFeature(models.FeatureOnDeviceKWS) {
+			d.reconnectWhenIdle(reason)
+		}
 	}
 }
 
@@ -192,11 +212,14 @@ func (s *Server) handleKWSUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("не удалось сохранить модель: %w", err))
 		return
 	}
+	s.kwsHashes.invalidate(path)
 	sum := sha256.Sum256(b)
 	sha := hex.EncodeToString(sum[:])
 	s.cfg.Logger.Info("kws model uploaded", "sha256", sha[:12], "size", len(b))
 	// Agents pick the new model up with the next Ready; reconnect them
-	// now so the swap happens without waiting for a natural reconnect.
-	s.kickKWSDevices("kws model updated")
+	// when KWS is enabled so the swap happens right away.
+	if s.Settings().KWSEnabled {
+		s.kickKWSDevices("kws model updated")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"sha256": sha, "size": len(b)})
 }

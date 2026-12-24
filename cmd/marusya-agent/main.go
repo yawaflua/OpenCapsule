@@ -89,7 +89,7 @@ var (
 	playbackDevice = flag.String("playback_device", config.Env("MARUSYA_PLAYBACK_DEVICE", "default"), "ALSA playback PCM.")
 
 	wakeCommand  = flag.String("wake_command", config.Env("MARUSYA_WAKE_COMMAND", ""), "Keyword spotter command: reads 16 kHz mono S16LE PCM on stdin, prints a line per detection.")
-	kwsDir       = flag.String("kws_dir", config.Env("MARUSYA_KWS_DIR", "/etc/capsule/wakeword"), "Directory for the on-device kws spotter binary and model downloaded from the server (see -kws_enabled on the server).")
+	kwsDir       = flag.String("kws_dir", config.Env("MARUSYA_KWS_DIR", "/tmp/marusya/kws"), "Directory for the on-device kws spotter binary and model downloaded from the server (see -kws_enabled on the server).")
 	wakeCooldown = flag.Duration("wake_cooldown", 1500*time.Millisecond, "Ignore repeated keyword detections within this period.")
 	buttonDevice = flag.String("button_device", config.Env("MARUSYA_BUTTON_DEVICE", ""), "evdev node of the activation button, e.g. /dev/input/event0.")
 	buttonCode   = flag.Uint("button_code", 0, "Linux key code of the activation button (0 = any key).")
@@ -338,10 +338,6 @@ func run() error {
 
 	// Activation: SIGUSR1 (always, for testing), touch panel, wake word, button.
 	detectors := wakeword.Multi{wwsignal.Detector{}}
-	// The on-device kws spotter, switched at runtime by the server's
-	// KWS offer in Ready (see agent.applyKWS); silent until then.
-	kwsSwitch := wwexec.NewSwitchable(*wakeCooldown, log)
-	detectors = append(detectors, kwsSwitch)
 	var touch *touchkeys.Panel
 	if *touchKeys != "" {
 		cfg := touchkeys.DefaultConfig()
@@ -359,18 +355,27 @@ func run() error {
 			log.Info("touch panel not found", "err", err)
 		}
 	}
+	var kwsSwitch *wwexec.Switchable
 	if *wakeCommand != "" {
 		detectors = append(detectors, &wwexec.Detector{
 			Command:  strings.Fields(*wakeCommand),
 			Cooldown: *wakeCooldown,
 			Logger:   log,
 		})
+	} else {
+		// Server-managed on-device kws spotter, switched at runtime by the
+		// server's KWS offer in Ready (see agent.applyKWS); skipped when a
+		// static -wake_command is configured so two spotters never run at once.
+		kwsSwitch = wwexec.NewSwitchable(*wakeCooldown, log)
 	}
 	if *buttonDevice != "" {
 		detectors = append(detectors, &wwbutton.Detector{Device: *buttonDevice, KeyCode: uint16(*buttonCode)})
 	}
 	if len(detectors) == 1 {
-		log.Warn("no wake word, touch panel or button configured; only SIGUSR1 will activate the assistant")
+		log.Warn("no local wake command, touch panel or button configured; only SIGUSR1 or server-managed wake word will activate the assistant")
+	}
+	if kwsSwitch != nil {
+		detectors = append(detectors, kwsSwitch)
 	}
 
 	alsaCfg := alsa.Config{CaptureDevice: *captureDevice, PlaybackDevice: *playbackDevice, Logger: log}

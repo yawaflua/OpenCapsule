@@ -116,6 +116,10 @@ const FeaturePlugins Feature = "plugins"
 // catalog through the server and understands [TypeCatalogPlugins].
 const FeatureCatalogPlugins Feature = "catalog_plugins"
 
+// FeatureOnDeviceKWS means the device understands [Ready.KWS] and can download
+// and run the on-device keyword spotter from the server.
+const FeatureOnDeviceKWS Feature = "on_device_kws"
+
 // Message is the envelope of every JSON text frame.
 //
 // Exactly one payload field matching Type is expected to be set.

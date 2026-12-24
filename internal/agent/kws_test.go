@@ -7,12 +7,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/yawaflua/marusya-gemini/internal/models"
+	wwexec "github.com/yawaflua/marusya-gemini/internal/wakeword/exec"
 )
 
 func kwsTestServer(t *testing.T, content []byte, hits *atomic.Int32) *httptest.Server {
@@ -44,8 +49,12 @@ func TestFetchKWSFile(t *testing.T) {
 
 	dest := filepath.Join(t.TempDir(), "kws")
 	ctx := context.Background()
-	if err := fetchKWSFile(ctx, ts.URL, dest, "tok", "", kwsBinaryMax, 0o755); err != nil {
+	gotSHA, err := fetchKWSFile(ctx, ts.URL, dest, "tok", "", kwsBinaryMax, 0o755)
+	if err != nil {
 		t.Fatalf("fetch: %v", err)
+	}
+	if gotSHA != sha {
+		t.Errorf("returned sha = %q, want %q", gotSHA, sha)
 	}
 	got, err := os.ReadFile(dest)
 	if err != nil || string(got) != string(content) {
@@ -56,15 +65,19 @@ func TestFetchKWSFile(t *testing.T) {
 	}
 
 	// Already current: no second download.
-	if err := fetchKWSFile(ctx, ts.URL, dest, "tok", sha, kwsBinaryMax, 0o755); err != nil {
+	gotSHA, err = fetchKWSFile(ctx, ts.URL, dest, "tok", sha, kwsBinaryMax, 0o755)
+	if err != nil {
 		t.Fatalf("fetch current: %v", err)
+	}
+	if gotSHA != sha {
+		t.Errorf("cached sha = %q, want %q", gotSHA, sha)
 	}
 	if n := hits.Load(); n != 1 {
 		t.Errorf("server hits = %d, want 1 (no refetch)", n)
 	}
 
 	// A wanted hash the server does not have is an error, not a silent pass.
-	if err := fetchKWSFile(ctx, ts.URL, dest, "tok", "deadbeef", kwsBinaryMax, 0o755); err == nil {
+	if _, err := fetchKWSFile(ctx, ts.URL, dest, "tok", "deadbeef", kwsBinaryMax, 0o755); err == nil {
 		t.Error("fetch with wrong wantSHA succeeded")
 	}
 }
@@ -73,7 +86,7 @@ func TestFetchKWSFileNotFound(t *testing.T) {
 	ts := httptest.NewServer(http.NotFoundHandler())
 	defer ts.Close()
 	dest := filepath.Join(t.TempDir(), "kws")
-	if err := fetchKWSFile(context.Background(), ts.URL, dest, "", "", kwsBinaryMax, 0o755); err == nil {
+	if _, err := fetchKWSFile(context.Background(), ts.URL, dest, "", "", kwsBinaryMax, 0o755); err == nil {
 		t.Error("fetch from 404 server succeeded")
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
@@ -91,5 +104,40 @@ func TestKWSURL(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("kwsURL(%q) = %q, %v; want %q", stream, got, err, want)
 		}
+	}
+}
+
+func TestApplyKWSCancelsInFlightOnDisable(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer ts.Close()
+
+	a := &Agent{
+		cfg: Config{
+			ServerURL:   ts.URL + "/v1/stream",
+			KWSSwitch:   wwexec.NewSwitchable(0, nil),
+			KWSFilesDir: t.TempDir(),
+		},
+		log: slog.New(slog.DiscardHandler),
+	}
+
+	ctx := context.Background()
+	a.applyKWS(ctx, &models.KWSInfo{Enabled: true})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("download did not start")
+	}
+
+	a.applyKWS(ctx, &models.KWSInfo{Enabled: false})
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("disabling KWS did not cancel in-flight download")
 	}
 }

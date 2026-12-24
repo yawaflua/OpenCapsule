@@ -128,16 +128,29 @@ func TestKWSModelUploadAndServe(t *testing.T) {
 	}
 }
 
-// With KWSEnabled the server must not open a wake stream for the device:
-// idle audio stays on the speaker.
+// With KWSEnabled and both binary and model present, the server must not open
+// a wake stream for a KWS-capable device: idle audio stays on the speaker.
 func TestKWSEnabledDisablesServerWake(t *testing.T) {
+	dir := t.TempDir()
+	agentDir := filepath.Join(dir, "agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "kws-linux-arm64"), []byte("ELF-fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, "model.bin")
+	if err := os.WriteFile(modelPath, fakeModel("stock"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	spot := &fakeSpotter{configs: make(chan []string, 4), audio: make(chan int, 64), fire: make(chan string, 1)}
 	sp := httptest.NewServer(spot)
 	defer sp.Close()
 	srv := New(Config{
 		Provider: &toolProvider{}, Logger: slog.New(slog.DiscardHandler), Language: "ru-RU",
 		WakeURL: "ws" + strings.TrimPrefix(sp.URL, "http"), WakeWords: "антон",
-		KWSEnabled: true,
+		AgentDir: agentDir, KWSModelFile: modelPath, KWSEnabled: true,
 	})
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -151,7 +164,7 @@ func TestKWSEnabledDisablesServerWake(t *testing.T) {
 	defer conn.Close("done")
 	if err := conn.Send(ctx, &models.Message{Type: models.TypeHello, Hello: &models.Hello{
 		ProtocolVersion: models.ProtocolVersion, DeviceID: "d", InputFormat: models.DeviceInputFormat,
-		Features: []models.Feature{models.FeatureServerWake},
+		Features: []models.Feature{models.FeatureServerWake, models.FeatureOnDeviceKWS},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +175,8 @@ func TestKWSEnabledDisablesServerWake(t *testing.T) {
 	if f.Message == nil || f.Message.Type != models.TypeReady {
 		t.Fatalf("first message = %+v", f.Message)
 	}
-	if f.Message.Ready.KWS == nil || !f.Message.Ready.KWS.Enabled {
-		t.Errorf("Ready.KWS = %+v, want enabled", f.Message.Ready.KWS)
+	if f.Message.Ready.KWS == nil || !f.Message.Ready.KWS.Enabled || f.Message.Ready.KWS.ModelSHA256 == "" {
+		t.Errorf("Ready.KWS = %+v, want enabled with model sha", f.Message.Ready.KWS)
 	}
 
 	select {
@@ -173,6 +186,94 @@ func TestKWSEnabledDisablesServerWake(t *testing.T) {
 	}
 	if ds := srv.Devices(); len(ds) != 1 || ds[0].Wake != "" {
 		t.Errorf("devices = %+v, want no server wake", ds)
+	}
+}
+
+// Older agents (without FeatureOnDeviceKWS) and servers missing the binary or
+// model must keep server-side wake word working instead of going deaf.
+func TestKWSFallbackToServerWake(t *testing.T) {
+	dir := t.TempDir()
+	agentDir := filepath.Join(dir, "agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "kws-linux-arm64"), []byte("ELF-fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, "model.bin")
+	if err := os.WriteFile(modelPath, fakeModel("stock"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		model    string
+		features []models.Feature
+		wantNil  bool
+	}{
+		{
+			name:     "old agent without FeatureOnDeviceKWS",
+			model:    modelPath,
+			features: []models.Feature{models.FeatureServerWake},
+			wantNil:  true,
+		},
+		{
+			name:     "kws enabled but model missing",
+			model:    filepath.Join(dir, "missing.bin"),
+			features: []models.Feature{models.FeatureServerWake, models.FeatureOnDeviceKWS},
+			wantNil:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spot := &fakeSpotter{configs: make(chan []string, 4), audio: make(chan int, 64), fire: make(chan string, 1)}
+			sp := httptest.NewServer(spot)
+			defer sp.Close()
+			srv := New(Config{
+				Provider: &toolProvider{}, Logger: slog.New(slog.DiscardHandler), Language: "ru-RU",
+				WakeURL: "ws" + strings.TrimPrefix(sp.URL, "http"), WakeWords: "антон",
+				AgentDir: agentDir, KWSModelFile: tc.model, KWSEnabled: true,
+			})
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			conn, err := transport.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+transport.Path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close("done")
+			if err := conn.Send(ctx, &models.Message{Type: models.TypeHello, Hello: &models.Hello{
+				ProtocolVersion: models.ProtocolVersion, DeviceID: "d", InputFormat: models.DeviceInputFormat,
+				Features: tc.features,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			f, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.Message == nil || f.Message.Type != models.TypeReady {
+				t.Fatalf("first message = %+v", f.Message)
+			}
+			if tc.wantNil && f.Message.Ready.KWS != nil {
+				t.Errorf("Ready.KWS = %+v, want nil for old agent", f.Message.Ready.KWS)
+			}
+			if !tc.wantNil && (f.Message.Ready.KWS == nil || f.Message.Ready.KWS.Enabled) {
+				t.Errorf("Ready.KWS = %+v, want disabled when model missing", f.Message.Ready.KWS)
+			}
+
+			select {
+			case kws := <-spot.configs:
+				if len(kws) != 1 || kws[0] != "антон" {
+					t.Errorf("spotter keywords = %q, want [антон]", kws)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("server wake spotter did not start as fallback")
+			}
+		})
 	}
 }
 
@@ -190,9 +291,31 @@ func TestKWSEnabledSettingsRoundTrip(t *testing.T) {
 		t.Error("env KWSEnabled lost with no settings file")
 	}
 
+	// Existing settings.json without kws_enabled must NOT shadow env KWSEnabled=true.
+	if err := os.WriteFile(file, []byte(`{"default_location":"Тест"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s := mk(true).Settings(); !s.KWSEnabled || s.DefaultLocation != "Тест" {
+		t.Errorf("settings with legacy file = %+v, want KWSEnabled=true DefaultLocation=Тест", s)
+	}
+	os.Remove(file)
+
+	// Editing an unrelated field while KWSEnabled equals the default must not
+	// pin kws_enabled in settings.json, so a later env default still applies.
+	sUnrelated := mk(false)
+	n := sUnrelated.Settings()
+	n.DefaultLocation = "Москва"
+	if _, err := sUnrelated.UpdateSettings(n); err != nil {
+		t.Fatal(err)
+	}
+	if sEnvOn := mk(true); !sEnvOn.Settings().KWSEnabled {
+		t.Error("unrelated setting edit pinned KWSEnabled=false in settings file")
+	}
+	os.Remove(file)
+
 	// Panel turns it on (env off), survives a restart via the file.
 	s := mk(false)
-	n := s.Settings()
+	n = s.Settings()
 	n.KWSEnabled = true
 	if _, err := s.UpdateSettings(n); err != nil {
 		t.Fatal(err)

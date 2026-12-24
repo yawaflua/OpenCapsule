@@ -15,11 +15,13 @@
 // 2048-point real FFT, 40 triangular mel filters on 0..8 kHz, and
 // 10*log10(max(mel,1e-10)) dB features. The model is the stock
 // /usr/share/voice-agent/model.bin streaming TFLite keyword spotter.
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -216,12 +218,10 @@ class FrontEnd {
 };
 
 struct Args {
-  std::string model = "/etc/capsule/wakeword/model.bin";
+  std::string model = "/tmp/marusya/kws/model.bin";
   double threshold = 0.994;
   double sp_threshold = 0.2;
-  double avg_threshold = 0.0;
   int cooldown_ms = 900;
-  int min_scores = 0;
   int rate = 48000;
   bool verbose = false;
   std::string wav;
@@ -240,7 +240,6 @@ struct Spotter {
   tflite::SignatureRunner* runner = nullptr;
   const TfLiteTensor* out_pos = nullptr;
   const TfLiteTensor* out_unint = nullptr;
-  bool ready = false;
 
   bool Init(const std::string& path) {
     model = tflite::FlatBufferModel::BuildFromFile(path.c_str());
@@ -248,13 +247,14 @@ struct Spotter {
       std::fprintf(stderr, "kws: cannot load model %s\n", path.c_str());
       return false;
     }
-    if (Build()) return true;
-    return false;
+    return Build();
   }
 
   bool Build() {
     interp.reset();
     runner = nullptr;
+    out_pos = nullptr;
+    out_unint = nullptr;
     tflite::InterpreterBuilder builder(*model, resolver);
     if (builder(&interp) != kTfLiteOk || !interp) {
       std::fprintf(stderr, "kws: interpreter build failed\n");
@@ -277,18 +277,25 @@ struct Spotter {
       std::fprintf(stderr, "kws: signature tensors missing\n");
       return false;
     }
-    if (in->type != kTfLiteFloat32 || in->dims->size != 3 ||
-        in->dims->data[1] != kChunkFrames || in->dims->data[2] != kNumMels) {
+    if (in->type != kTfLiteFloat32 || !in->dims || in->dims->size != 3 ||
+        in->dims->data[1] != kChunkFrames || in->dims->data[2] != kNumMels ||
+        in->bytes < static_cast<size_t>(kChunkFrames * kNumMels) * sizeof(float)) {
       std::fprintf(stderr, "kws: unexpected input tensor shape\n");
+      return false;
+    }
+    const size_t min_out_bytes = static_cast<size_t>(kChunkFrames * 2) * sizeof(float);
+    if (out_pos->type != kTfLiteFloat32 || out_pos->bytes < min_out_bytes ||
+        out_unint->type != kTfLiteFloat32 || out_unint->bytes < min_out_bytes) {
+      std::fprintf(stderr, "kws: unexpected output tensor shape\n");
       return false;
     }
     return true;
   }
 
-  void Reset() {
+  bool Reset() {
     // Recreate the interpreter: TFLite streaming state lives in resource
     // variables that only the init subgraph zeroes.
-    Build();
+    return Build();
   }
 
   // Runs one 8x40 chunk; returns max positive probability.
@@ -330,11 +337,11 @@ bool LoadWav(const std::string& path, std::vector<int16_t>* out, int* rate) {
       if (sz < 16) { std::fclose(f); return false; }
       uint16_t fmt, chans, bits;
       uint32_t sr;
-      std::fread(&fmt, 2, 1, f);
-      std::fread(&chans, 2, 1, f);
-      std::fread(&sr, 4, 1, f);
-      std::fseek(f, 6, SEEK_CUR);
-      std::fread(&bits, 2, 1, f);
+      if (std::fread(&fmt, 2, 1, f) != 1 || std::fread(&chans, 2, 1, f) != 1 ||
+          std::fread(&sr, 4, 1, f) != 1 || std::fseek(f, 6, SEEK_CUR) != 0 ||
+          std::fread(&bits, 2, 1, f) != 1) {
+        std::fclose(f); return false;
+      }
       if (sz > 16) std::fseek(f, sz - 16, SEEK_CUR);
       if (fmt != 1 || chans != 1 || bits != 16) { std::fclose(f); return false; }
       *rate = static_cast<int>(sr);
@@ -359,6 +366,10 @@ int RunWav(const Args& args) {
   int rate = 0;
   if (!LoadWav(args.wav, &pcm, &rate)) {
     std::fprintf(stderr, "kws: cannot read %s (need mono s16 wav)\n", args.wav.c_str());
+    return 1;
+  }
+  if (rate != 16000 && rate != 48000) {
+    std::fprintf(stderr, "kws: unsupported wav sample rate %d Hz (need 16000 or 48000)\n", rate);
     return 1;
   }
   std::fprintf(stderr, "kws: wav %zu samples @ %d Hz\n", pcm.size(), rate);
@@ -397,6 +408,10 @@ int RunWav(const Args& args) {
 }
 
 int RunStdin(const Args& args) {
+  if (args.rate != 16000 && args.rate != 48000) {
+    std::fprintf(stderr, "kws: unsupported --rate %d (need 16000 or 48000)\n", args.rate);
+    return 1;
+  }
   Spotter sp;
   if (!sp.Init(args.model)) return 1;
   std::printf("{\"event\":\"ready\"}\n");
@@ -407,12 +422,14 @@ int RunStdin(const Args& args) {
   std::vector<float> fifo;
   fifo.reserve(kChunkFrames * kNumMels);
   double last_detect = -1e9;
+  bool reset_failed = false;
   // The streaming model emits an initial transient while its recurrent state
   // settles; the stock pipeline never sees it because audio is already
   // running when the spotter starts. Ignore detections for a short warm-up.
   double warmup_until = NowMs() + 1500.0;
 
   auto on_frame = [&](const float* f) {
+    if (reset_failed) return;
     fifo.insert(fifo.end(), f, f + kNumMels);
     while (fifo.size() >= kChunkFrames * kNumMels) {
       float pos = 0, unint = 0;
@@ -428,7 +445,10 @@ int RunStdin(const Args& args) {
         std::printf("{\"event\":\"detection\",\"score\":%.4f,\"avg_score\":%.4f}\n", pos, unint);
         std::fflush(stdout);
         fifo.clear();
-        sp.Reset();
+        if (!sp.Reset()) {
+          reset_failed = true;
+          return;
+        }
         warmup_until = NowMs() + 1500.0;
         return;
       }
@@ -436,21 +456,39 @@ int RunStdin(const Args& args) {
     }
   };
 
-  std::vector<int16_t> buf(4096);
+  // Keep a 1-byte carry slot at raw[0] so odd-length pipe reads never
+  // misalign S16LE sample boundaries.
+  std::vector<uint8_t> raw(8192 + 1);
+  bool has_carry = false;
   std::vector<float> samples;
-  while (true) {
-    ssize_t n = ::read(STDIN_FILENO, buf.data(), buf.size() * 2);
-    if (n <= 0) break;
-    int count = static_cast<int>(n / 2);
+  std::vector<float> ds;
+  while (!reset_failed) {
+    size_t offset = has_carry ? 1 : 0;
+    ssize_t n = ::read(STDIN_FILENO, raw.data() + offset, raw.size() - offset);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (n == 0) break;
+    size_t total = offset + static_cast<size_t>(n);
+    int count = static_cast<int>(total / 2);
     samples.resize(count);
-    for (int i = 0; i < count; ++i)
-      samples[i] = static_cast<float>(buf[i]) / 32767.0f;
-    std::vector<float> ds;
+    for (int i = 0; i < count; ++i) {
+      int16_t s;
+      std::memcpy(&s, raw.data() + i * 2, 2);
+      samples[i] = static_cast<float>(s) / 32767.0f;
+    }
+    has_carry = (total & 1) != 0;
+    if (has_carry) {
+      raw[0] = raw[total - 1];
+    }
+    if (count == 0) continue;
     if (args.rate == 16000) {
       // The agent feeds the spotter 16 kHz PCM: no decimation needed.
       fe.Push(samples.data(), count, on_frame);
       continue;
     }
+    ds.clear();
     ds.reserve(count / 3 + 2);
     for (int i = 0; i < count; ++i) {
       float v;
@@ -458,7 +496,7 @@ int RunStdin(const Args& args) {
     }
     fe.Push(ds.data(), static_cast<int>(ds.size()), on_frame);
   }
-  return 0;
+  return reset_failed ? 1 : 0;
 }
 
 }  // namespace
@@ -474,14 +512,12 @@ int main(int argc, char** argv) {
     else if (a == "--model") args.model = next();
     else if (a == "--threshold") args.threshold = std::atof(next().c_str());
     else if (a == "--sp-threshold") args.sp_threshold = std::atof(next().c_str());
-    else if (a == "--avg-threshold") args.avg_threshold = std::atof(next().c_str());
     else if (a == "--cooldown-ms") args.cooldown_ms = std::atoi(next().c_str());
-    else if (a == "--min-scores") args.min_scores = std::atoi(next().c_str());
     else if (a == "--rate") args.rate = std::atoi(next().c_str());
     else if (a == "--wav") { args.wav = next(); wav_mode = true; }
     else if (a == "--verbose" || a == "-v") args.verbose = true;
     else if (a == "--help" || a == "-h") {
-      std::printf("usage: kws detect --model FILE [--rate 16000|48000] [--threshold F] [--cooldown-ms N] [--verbose]\n"
+      std::printf("usage: kws detect --model FILE [--rate 16000|48000] [--threshold F] [--sp-threshold F] [--cooldown-ms N] [--verbose]\n"
                   "       kws --wav FILE --model FILE [--verbose]\n"
                   "Reads raw s16le mono PCM (default 48 kHz, or --rate) on stdin in detect mode.\n");
       return 0;
