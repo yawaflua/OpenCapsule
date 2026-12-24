@@ -142,3 +142,28 @@ func TestRejectsLocalURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenDirectAudioURL(t *testing.T) {
+	dir := t.TempDir()
+	ffmpeg := filepath.Join(dir, "ffmpeg")
+	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\nprintf 'direct-pcm'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := &Source{
+		YTDLP:        filepath.Join(dir, "missing-yt-dlp"),
+		FFmpeg:       ffmpeg,
+		StartTimeout: 5 * time.Second,
+	}
+	tr, err := s.Open(context.Background(), media.Request{URL: "http://127.0.0.1:47210/audio/track.opus"})
+	if err != nil {
+		t.Fatalf("Open direct: %v", err)
+	}
+	defer tr.Audio.Close()
+	if tr.Title != "track" {
+		t.Errorf("title = %q, want track", tr.Title)
+	}
+	b, err := io.ReadAll(tr.Audio)
+	if err != nil || string(b) != "direct-pcm" {
+		t.Errorf("audio = %q, %v", b, err)
+	}
+}

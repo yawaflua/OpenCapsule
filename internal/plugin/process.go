@@ -86,6 +86,7 @@ type capabilities struct {
 	providers    []pluginsdk.ProviderSpec
 	speech       []pluginsdk.SpeechSpec
 	http         *pluginsdk.HTTPSpec
+	pages        []pluginsdk.PageSpec
 }
 
 type notification struct {
@@ -193,6 +194,16 @@ func (in *instance) loop(ctx context.Context, done, ready chan struct{}) {
 	}
 }
 
+func (in *instance) dataDir() string {
+	if in.mgr.cfg.Dir != "" {
+		return filepath.Join(in.mgr.cfg.Dir, ".data", in.m.ID)
+	}
+	if in.m.Dir != "" {
+		return filepath.Join(filepath.Dir(in.m.Dir), ".data", in.m.ID)
+	}
+	return ""
+}
+
 // command builds the process.
 func (in *instance) command(ctx context.Context) *exec.Cmd {
 	name := in.side.Command[0]
@@ -208,6 +219,9 @@ func (in *instance) command(ctx context.Context) *exec.Cmd {
 		"MARUSYA_PLUGIN_DIR="+in.m.Dir,
 		"MARUSYA_PLUGIN_HOST="+in.mgr.cfg.Host,
 	)
+	if dd := in.dataDir(); dd != "" {
+		cmd.Env = append(cmd.Env, "MARUSYA_PLUGIN_DATA_DIR="+dd)
+	}
 	for k, v := range in.side.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -261,6 +275,7 @@ func (in *instance) run(ctx context.Context, ready func()) error {
 		Host:        in.mgr.cfg.Host,
 		HostVersion: in.mgr.cfg.HostVersion,
 		PluginDir:   in.m.Dir,
+		DataDir:     in.dataDir(),
 		Config:      in.mgr.config(in.m),
 		Device:      in.mgr.cfg.Device,
 	}, &res)
@@ -346,8 +361,27 @@ func (in *instance) accept(conn *jsonrpc.Conn, res pluginsdk.InitializeResult) e
 			caps.speech = append(caps.speech, sp)
 		}
 		caps.http = res.HTTP
-	} else if caps.instructions != "" || len(res.Providers)+len(res.Speech) > 0 || res.HTTP != nil {
-		in.log.Warn("instructions, providers, speech and HTTP work only on the server; ignored")
+		seenPages := map[string]bool{}
+		for _, pg := range res.Pages {
+			if !nameRe.MatchString(pg.Name) || seenPages[pg.Name] {
+				in.log.Warn("page rejected: bad or duplicate name", "page", pg.Name)
+				continue
+			}
+			if pg.Mode == "" {
+				pg.Mode = pluginsdk.PageModeUI
+			}
+			if pg.Mode != pluginsdk.PageModeUI && pg.Mode != pluginsdk.PageModeHTML {
+				in.log.Warn("page rejected: unknown mode", "page", pg.Name, "mode", pg.Mode)
+				continue
+			}
+			if strings.TrimSpace(pg.Title) == "" {
+				pg.Title = pg.Name
+			}
+			seenPages[pg.Name] = true
+			caps.pages = append(caps.pages, pg)
+		}
+	} else if caps.instructions != "" || len(res.Providers)+len(res.Speech)+len(res.Pages) > 0 || res.HTTP != nil {
+		in.log.Warn("instructions, providers, speech, HTTP and pages work only on the server; ignored")
 		caps = capabilities{}
 	}
 	in.mu.Lock()

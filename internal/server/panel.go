@@ -97,25 +97,33 @@ func (a *panelAuth) login(password string) (string, bool) {
 }
 
 func (a *panelAuth) valid(r *http.Request) bool {
-	c, err := r.Cookie(panelCookie)
-	if err != nil {
-		return false
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	exp, ok := a.sessions[c.Value]
-	if ok && time.Now().After(exp) {
-		delete(a.sessions, c.Value)
-		return false
+	now := time.Now()
+	for _, c := range r.Cookies() {
+		if c.Name != panelCookie {
+			continue
+		}
+		exp, ok := a.sessions[c.Value]
+		if !ok {
+			continue
+		}
+		if now.After(exp) {
+			delete(a.sessions, c.Value)
+			continue
+		}
+		return true
 	}
-	return ok
+	return false
 }
 
 func (a *panelAuth) logout(r *http.Request) {
-	if c, err := r.Cookie(panelCookie); err == nil {
-		a.mu.Lock()
-		delete(a.sessions, c.Value)
-		a.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, c := range r.Cookies() {
+		if c.Name == panelCookie {
+			delete(a.sessions, c.Value)
+		}
 	}
 }
 
@@ -137,6 +145,8 @@ func (s *Server) routePanel() {
 	s.mux.HandleFunc("POST /panel/api/devices/{session}/say", s.panelAPI(s.handleSay))
 	s.mux.HandleFunc("POST /panel/api/devices/{session}/forget", s.panelAPI(s.handleForget))
 	s.mux.HandleFunc("PUT /panel/api/settings", s.panelAPI(s.handleSettings))
+	s.mux.HandleFunc("GET /panel/api/kws", s.panelAPI(s.handleKWSStatus))
+	s.mux.HandleFunc("POST /panel/api/kws/model", s.panelAPI(s.handleKWSUpload))
 	s.mux.HandleFunc("GET /panel/api/profiles", s.panelAPI(s.handleProfiles))
 	s.mux.HandleFunc("PUT /panel/api/profiles/{device}", s.panelAPI(s.handleSetProfile))
 	s.mux.HandleFunc("DELETE /panel/api/profiles/{device}", s.panelAPI(s.handleDeleteProfile))
@@ -224,10 +234,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.Logger.Info("panel: login", "remote", r.RemoteAddr)
+	// Clear any legacy cookie scoped to /panel/ so it does not shadow the / cookie.
+	http.SetCookie(w, &http.Cookie{
+		Name:     panelCookie,
+		Value:    "",
+		Path:     "/panel/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteStrictMode,
+	})
 	http.SetCookie(w, &http.Cookie{
 		Name:     panelCookie,
 		Value:    token,
-		Path:     "/panel/",
+		Path:     "/",
 		MaxAge:   int(panelSessionTTL / time.Second),
 		HttpOnly: true,
 		Secure:   r.TLS != nil,
@@ -238,7 +258,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.panel.logout(r)
-	http.SetCookie(w, &http.Cookie{Name: panelCookie, Value: "", Path: "/panel/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	for _, p := range []string{"/", "/panel/"} {
+		http.SetCookie(w, &http.Cookie{Name: panelCookie, Value: "", Path: p, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -250,9 +272,10 @@ type panelState struct {
 	Asleep   bool         `json:"asleep"` // no speaker is connected
 	Tunable  bool         `json:"tunable"`
 	Text     bool         `json:"text"`
-	Saved    bool         `json:"saved"`   // settings survive a restart
-	Wake     bool         `json:"wake"`    // the server spots wake words
-	Install  bool         `json:"install"` // speakers can be set up over SSH
+	Saved    bool         `json:"saved"`         // settings survive a restart
+	Wake     bool         `json:"wake"`          // the server spots wake words
+	KWS      *kwsStatus   `json:"kws,omitempty"` // on-device wake word state
+	Install  bool         `json:"install"`       // speakers can be set up over SSH
 	Spotify  *spotifyInfo `json:"spotify,omitempty"`
 	Settings Settings     `json:"settings"`
 	Defaults Settings     `json:"defaults"`
@@ -275,6 +298,7 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	for _, t := range tools.All() {
 		actions = append(actions, panelTool{Action: t.Action, Description: t.Description})
 	}
+	kws := s.kwsStatus()
 	writeJSON(w, http.StatusOK, panelState{
 		Version:  s.cfg.Version,
 		Provider: s.cfg.Provider.Name(),
@@ -284,6 +308,7 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 		Text:     provider.AcceptsText(s.cfg.Provider),
 		Saved:    s.cfg.SettingsFile != "",
 		Wake:     s.cfg.WakeURL != "",
+		KWS:      &kws,
 		Install:  s.cfg.AgentDir != "",
 		Spotify:  s.spotifyInfo(),
 		Settings: s.Settings(),

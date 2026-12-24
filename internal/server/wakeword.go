@@ -32,8 +32,13 @@ const (
 )
 
 // serverWake reports whether the server spots the wake word for this device.
+// When on-device KWS is ready and supported by the device, the server stays
+// out of it so no idle audio is streamed. Older agents or an incomplete KWS
+// setup (missing binary or model) keep using server-side wake word.
 func (d *deviceSession) serverWake() bool {
-	return d.cfg.WakeURL != "" && slices.Contains(d.hello.Features, models.FeatureServerWake)
+	return d.cfg.WakeURL != "" &&
+		!(d.srv.kwsReady() && d.supportsFeature(models.FeatureOnDeviceKWS)) &&
+		slices.Contains(d.hello.Features, models.FeatureServerWake)
 }
 
 // kickWake makes runWake re-read the keywords.

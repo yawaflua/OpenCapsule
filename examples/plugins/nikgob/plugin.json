@@ -1,0 +1,20 @@
+{
+  "id": "nikgob",
+  "name": "music.nikgob",
+  "version": "0.2.5.6",
+  "description": "Установка, запуск, авторизация и вывод звука агента music.nikgob (nikgobd) на колонку Маруся прямо из админ-панели.",
+  "agent": {"command": ["./nikgob-agent"]},
+  "server": {"command": ["./nikgob-server"]},
+  "config": {
+    "nikgobd": "",
+    "config_file": "",
+    "data_dir": "",
+    "device_name": "Маруся",
+    "target_device": "",
+    "stream_host": "",
+    "api_port": 47210,
+    "release_url": "",
+    "auto_start": true,
+    "poll_seconds": 3
+  }
+}

@@ -56,8 +56,29 @@ func serverTestPlugin() int {
 	})
 	p.HTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Set-Cookie", "marusya_panel=stolen; Path=/")
 		fmt.Fprintf(w, "%s %s cookie=%q auth=%q", r.Method, r.URL.Path, r.Header.Get("Cookie"), r.Header.Get("Authorization"))
 	}), false)
+	p.Page(pluginsdk.PageSpec{Name: "dash", Title: "Тестовая панель"}, pluginsdk.PageHandler{
+		Render: func(context.Context) ([]pluginsdk.UINode, error) {
+			return []pluginsdk.UINode{
+				pluginsdk.UICard("Статус", pluginsdk.UIBadge("Ок", "ok"), pluginsdk.UIButton("Нажать", "ping", pluginsdk.UIPrimary())),
+			}, nil
+		},
+		Action: func(_ context.Context, a pluginsdk.PageActionParams) (pluginsdk.PageActionResult, error) {
+			return pluginsdk.PageActionResult{
+				Toast: "выполнено: " + a.Action + ":" + a.String("val"),
+				Nodes: []pluginsdk.UINode{pluginsdk.UICard("Обновлено", pluginsdk.UIText(a.String("val")))},
+			}, nil
+		},
+	})
+	p.HTMLPage(pluginsdk.PageSpec{Name: "custom", Title: "HTML страница"}, func(context.Context) (pluginsdk.HTMLPageContent, error) {
+		return pluginsdk.HTMLPageContent{
+			HTML:   `<div id="out">hello</div>`,
+			Style:  `body{color:red}</style><script>evil()</script>`,
+			Script: `console.log("</script>");`,
+		}, nil
+	})
 	p.OnMessage(func(ctx context.Context, m pluginsdk.Message) {
 		p.Send(ctx, m.Device, map[string]string{"echo": string(m.Data)})
 	})
@@ -258,5 +279,130 @@ func TestPluginHTTP(t *testing.T) {
 	}
 	if code, _ := get("GET", "/plugins/nope/x", "secret"); code != http.StatusNotFound {
 		t.Errorf("unknown plugin: %d", code)
+	}
+}
+
+func TestPluginAdminPagesAndSecurity(t *testing.T) {
+	exe, _ := os.Executable()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "hello"), 0o755)
+	cmd, _ := json.Marshal([]string{exe})
+	os.WriteFile(filepath.Join(root, "hello", "plugin.json"), []byte(
+		`{"id":"hello","server":{"command":`+string(cmd)+`,"env":{"MARUSYA_TEST_PLUGIN":"1"}}}`), 0o644)
+	s := New(Config{
+		AuthToken:     "secret",
+		PanelPassword: "pass",
+		PluginsDir:    root,
+		Logger:        slog.New(slog.DiscardHandler),
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.StartPlugins(ctx)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	for s.plugins.PageSpec("hello", "dash") == nil {
+		if ctx.Err() != nil {
+			t.Fatal("plugin did not register pages")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Log into the panel to get the HttpOnly session cookie.
+	loginReq, _ := http.NewRequest("POST", srv.URL+"/panel/api/login", strings.NewReader(`{"password":"pass"}`))
+	loginReq.Header.Set(csrfHeader, "1")
+	loginRes, err := http.DefaultClient.Do(loginReq)
+	if err != nil || loginRes.StatusCode != http.StatusOK {
+		t.Fatalf("login = %v %v", loginRes, err)
+	}
+	cookies := loginRes.Cookies()
+	loginRes.Body.Close()
+	var sessionCookie *http.Cookie
+	for _, c := range cookies {
+		if c.Name == panelCookie && c.Path == "/" && c.Value != "" {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatalf("panel cookie with Path=/ missing: %+v", cookies)
+	}
+	// Simulate a stale /panel/ cookie sent before the valid / cookie.
+	cookies = []*http.Cookie{{Name: panelCookie, Value: "stale-old-token"}, sessionCookie}
+
+	call := func(method, path, body string, withCSRF bool) (int, string, http.Header) {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		if withCSRF {
+			req.Header.Set(csrfHeader, "1")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b), res.Header
+	}
+
+	// 1. Direct plugin HTTP strips Set-Cookie and sets X-Frame-Options: DENY.
+	directReq, _ := http.NewRequest("GET", srv.URL+"/plugins/hello/check", nil)
+	directReq.Header.Set("Authorization", "Bearer secret")
+	directRes, err := http.DefaultClient.Do(directReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directRes.Body.Close()
+	if directRes.Header.Get("Set-Cookie") != "" {
+		t.Errorf("Set-Cookie leaked from plugin HTTP: %q", directRes.Header.Get("Set-Cookie"))
+	}
+	if directRes.Header.Get("X-Frame-Options") != "DENY" {
+		t.Errorf("X-Frame-Options = %q", directRes.Header.Get("X-Frame-Options"))
+	}
+
+	// 2. Declarative SDK UI page render & action.
+	code, body, _ := call("GET", "/panel/api/plugins/hello/pages/dash", "", false)
+	if code != http.StatusOK || !strings.Contains(body, `"mode":"ui"`) || !strings.Contains(body, `"Статус"`) {
+		t.Fatalf("GET UI page = %d %s", code, body)
+	}
+	if code, _, _ := call("POST", "/panel/api/plugins/hello/pages/dash/action", `{"action":"ping"}`, false); code != http.StatusForbidden {
+		t.Errorf("POST without CSRF = %d; want 403", code)
+	}
+	code, body, _ = call("POST", "/panel/api/plugins/hello/pages/dash/action", `{"action":"ping","values":{"val":"42"}}`, true)
+	if code != http.StatusOK || !strings.Contains(body, `"выполнено: ping:42"`) {
+		t.Fatalf("POST UI action = %d %s", code, body)
+	}
+
+	// 3. Sandboxed HTML+JS page includes strict CSP, bridge, and escapes closing tags.
+	code, body, _ = call("GET", "/panel/api/plugins/hello/pages/custom", "", false)
+	if code != http.StatusOK || !strings.Contains(body, `"mode":"html"`) {
+		t.Fatalf("GET HTML page = %d %s", code, body)
+	}
+	var htmlResp struct {
+		Srcdoc string `json:"srcdoc"`
+	}
+	if err := json.Unmarshal([]byte(body), &htmlResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"connect-src 'none'", "form-action 'none'", "window.marusya", `<\/style>`, `<\/script>`} {
+		if !strings.Contains(htmlResp.Srcdoc, want) {
+			t.Errorf("srcdoc missing %q", want)
+		}
+	}
+
+	// 4. Scoped plugin proxy strips Cookie/Authorization and blocks path traversal.
+	code, body, _ = call("POST", "/panel/api/plugins/hello/proxy",
+		`{"method":"POST","path":"/sub/item","headers":{"Cookie":"x=1","Authorization":"Bearer secret","X-Custom":"ok"}}`, true)
+	if code != http.StatusOK || !strings.Contains(body, `POST /sub/item cookie=\"\" auth=\"\"`) {
+		t.Fatalf("proxy valid = %d %s", code, body)
+	}
+	for _, badPath := range []string{"../panel/api/settings", "//evil.com/x", "http://127.0.0.1/panel/api/settings"} {
+		payload, _ := json.Marshal(map[string]any{"method": "GET", "path": badPath})
+		if code, _, _ := call("POST", "/panel/api/plugins/hello/proxy", string(payload), true); code != http.StatusBadRequest {
+			t.Errorf("proxy path %q = %d; want 400", badPath, code)
+		}
+	}
+	if code, _, _ := call("POST", "/panel/api/plugins/hello/proxy", `{"method":"TRACE","path":"/"}`, true); code != http.StatusBadRequest {
+		t.Errorf("proxy method TRACE = %d; want 400", code)
 	}
 }

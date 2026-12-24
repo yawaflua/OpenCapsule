@@ -226,6 +226,7 @@ func (d *deviceSession) announce(ctx context.Context, text string, listen bool, 
 		}
 		d.mu.Unlock()
 		d.srv.events.devicesChanged()
+		d.maybeReconnect()
 	}()
 	for {
 		if err := d.claimAsk(ctx, pa); err != nil {

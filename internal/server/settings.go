@@ -45,6 +45,25 @@ type Settings struct {
 	Voice string `json:"voice,omitempty"`
 	// WakeWords is a comma separated list of keywords spotted on the server.
 	WakeWords string `json:"wake_words,omitempty"`
+	// KWSEnabled spots the wake word on the device itself (see
+	// models.KWSInfo): the server then serves the spotter binary and the
+	// uploaded model, and does not stream idle audio from the device.
+	KWSEnabled bool `json:"kws_enabled"`
+}
+
+// settingsOverrides is the on-disk form of [Settings]: only fields differing
+// from defaults are written, and KWSEnabled uses *bool so an omitted field in
+// an existing settings file does not shadow MARUSYA_KWS_ENABLED=true.
+type settingsOverrides struct {
+	SystemInstruction string `json:"system_instruction,omitempty"`
+	Language          string `json:"language,omitempty"`
+	ExtraLanguages    string `json:"extra_languages,omitempty"`
+	DefaultLocation   string `json:"default_location,omitempty"`
+	DefaultTimeZone   string `json:"default_timezone,omitempty"`
+	Model             string `json:"model,omitempty"`
+	Voice             string `json:"voice,omitempty"`
+	WakeWords         string `json:"wake_words,omitempty"`
+	KWSEnabled        *bool  `json:"kws_enabled,omitempty"`
 }
 
 var (
@@ -106,8 +125,8 @@ func (s *Settings) validate(tunable bool) error {
 // overrides returns the fields of s that differ from def. Only they are
 // saved, so a default changed in a later release still applies to the
 // fields that were never edited.
-func (s Settings) overrides(def Settings) Settings {
-	var o Settings
+func (s Settings) overrides(def Settings) settingsOverrides {
+	var o settingsOverrides
 	if s.SystemInstruction != def.SystemInstruction {
 		o.SystemInstruction = s.SystemInstruction
 	}
@@ -132,11 +151,15 @@ func (s Settings) overrides(def Settings) Settings {
 	if s.WakeWords != def.WakeWords {
 		o.WakeWords = s.WakeWords
 	}
+	if s.KWSEnabled != def.KWSEnabled {
+		v := s.KWSEnabled
+		o.KWSEnabled = &v
+	}
 	return o
 }
 
 // applyOverrides returns def with the non-empty fields of o applied.
-func applyOverrides(def, o Settings) Settings {
+func applyOverrides(def Settings, o settingsOverrides) Settings {
 	s := def
 	for _, f := range []struct{ dst, src *string }{
 		{&s.SystemInstruction, &o.SystemInstruction},
@@ -152,6 +175,9 @@ func applyOverrides(def, o Settings) Settings {
 			*f.dst = *f.src
 		}
 	}
+	if o.KWSEnabled != nil {
+		s.KWSEnabled = *o.KWSEnabled
+	}
 	return s
 }
 
@@ -164,6 +190,7 @@ func (c *Config) defaultSettings() Settings {
 		DefaultLocation:   c.DefaultLocation,
 		DefaultTimeZone:   c.DefaultTimeZone,
 		WakeWords:         c.WakeWords,
+		KWSEnabled:        c.KWSEnabled,
 	}
 	if kws, err := wake.ParseKeywords(s.WakeWords); err == nil {
 		s.WakeWords = strings.Join(kws, ", ")
@@ -175,8 +202,8 @@ func (c *Config) defaultSettings() Settings {
 	return s
 }
 
-func loadOverrides(path string) (Settings, error) {
-	var o Settings
+func loadOverrides(path string) (settingsOverrides, error) {
+	var o settingsOverrides
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return o, nil
@@ -191,8 +218,8 @@ func loadOverrides(path string) (Settings, error) {
 }
 
 // saveOverrides writes o atomically; an empty o removes the file.
-func saveOverrides(path string, o Settings) error {
-	if o == (Settings{}) {
+func saveOverrides(path string, o settingsOverrides) error {
+	if o == (settingsOverrides{}) {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -228,18 +255,22 @@ func (s *Server) Settings() Settings {
 // Config.SettingsFile and reopens idle model sessions so they take effect.
 func (s *Server) UpdateSettings(n Settings) (Settings, error) {
 	tuner, tunable := provider.AsTuner(s.cfg.Provider)
+	s.smu.RLock()
+	def := s.defaults
+	s.smu.RUnlock()
 	if n.SystemInstruction == "" {
-		n.SystemInstruction = s.defaults.SystemInstruction
+		n.SystemInstruction = def.SystemInstruction
 	}
 	if err := n.validate(tunable); err != nil {
 		return Settings{}, err
 	}
 	if s.cfg.SettingsFile != "" {
-		if err := saveOverrides(s.cfg.SettingsFile, n.overrides(s.defaults)); err != nil {
+		if err := saveOverrides(s.cfg.SettingsFile, n.overrides(def)); err != nil {
 			return Settings{}, fmt.Errorf("не удалось сохранить настройки: %w", err)
 		}
 	}
 	s.smu.Lock()
+	prevKWS := s.settings.KWSEnabled
 	s.settings = n
 	s.smu.Unlock()
 	if tunable {
@@ -255,6 +286,11 @@ func (s *Server) UpdateSettings(n Settings) (Settings, error) {
 		d.refresh()
 		d.kickWake()
 		d.kickAlarms()
+	}
+	// The on-device spotter is (re)configured from Ready on connect, so a
+	// toggle forces a reconnect (deferred until idle if a speaker is busy).
+	if n.KWSEnabled != prevKWS {
+		s.kickKWSDevices("kws settings changed")
 	}
 	return n, nil
 }

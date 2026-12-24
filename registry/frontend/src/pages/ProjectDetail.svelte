@@ -29,6 +29,8 @@
   let editSlug = ''
   let editDescription = ''
   let editGitUrl = ''
+  let editAuthors = ''
+  let editLicenses = ''
 
   $: owner = Boolean(project && $session?.user.id === project.owner_id)
   let currentTab = new URLSearchParams(window.location.search).get('tab') ?? 'overview'
@@ -48,6 +50,8 @@
       editGitUrl = project.git_url ?? ''
       const versionResult = await api.versions(project.id)
       versions = versionResult.versions ?? []
+      editAuthors = versions[0]?.metadata.authors?.join(', ') ?? ''
+      editLicenses = versions[0]?.metadata.licenses?.join(', ') ?? ''
       if ($session) {
         try {
           const notificationResult = await api.notifications()
@@ -123,6 +127,17 @@
         description: editDescription.trim(),
         git_url: editGitUrl.trim(),
       }, ['name', 'slug', 'description', 'git_url'])
+      if (versions[0]) {
+        const authorsList = editAuthors.split(',').map((v) => v.trim()).filter(Boolean)
+        const licensesList = editLicenses.split(',').map((v) => v.trim()).filter(Boolean)
+        const updatedVersion = await api.updateVersionMetadata(
+          project.id,
+          versions[0].id,
+          { authors: authorsList, licenses: licensesList },
+          ['authors', 'licenses'],
+        )
+        versions = [updatedVersion, ...versions.slice(1)]
+      }
       actionNotice = $t('Изменения проекта сохранены.')
     } catch (reason) {
       actionError = reason instanceof ApiError ? reason.message : $t('Не удалось сохранить проект')
@@ -188,7 +203,7 @@
       <div class="detail-layout">
         <article class="readme-region">
           <h2>{$t('О проекте')}</h2>
-          {#if versions[0]?.readme}<div class="prose">{versions[0].readme}</div>{:else}<p class="muted">{$t('README появится здесь после загрузки версии.')}</p>{/if}
+          {#if versions[0]?.readme}<div class="prose">{versions[0].readme}</div>{:else if project.description}<div class="prose">{project.description}</div>{:else}<p class="muted">{$t('Описание проекта пока не добавлено.')}</p>{/if}
         </article>
         <aside class="facts-pane">
           <h2>{$t('Совместимость')}</h2>
@@ -250,6 +265,12 @@
         <label class="field"><span>Slug</span><input bind:value={editSlug} required minlength="2" maxlength="64" pattern="[a-z0-9][a-z0-9-]+"/><small>{$t('Изменит публичную ссылку на проект.')}</small></label>
         <label class="field"><span>{$t('Описание')}</span><textarea bind:value={editDescription} rows="6" maxlength="4096"></textarea><small>{editDescription.length}/4096</small></label>
         <label class="field"><span>{$t('Ссылка на исходный код')}</span><input bind:value={editGitUrl} type="text" required maxlength="2048" autocomplete="url" spellcheck="false" placeholder="https://github.com/example/weather-station"/><small>{$t('Укажите HTTP(S), SSH или Git URL публичного репозитория.')}</small></label>
+        {#if versions[0]}
+          <div class="field-row">
+            <label class="field"><span>{$t('Авторы')}</span><input bind:value={editAuthors} placeholder="alex_dev, maria"/><small>{$t('Несколько значений разделяйте запятыми')}</small></label>
+            <label class="field"><span>{$t('Лицензии')}</span><input bind:value={editLicenses} placeholder="MIT"/><small>{$t('Например: MIT, Apache-2.0')}</small></label>
+          </div>
+        {/if}
       </form>
     {/if}
 

@@ -183,6 +183,26 @@ input[type=range]::-webkit-slider-thumb {
 input[type=range]::-moz-range-thumb { width: 4px; height: 44px; border: 0; border-radius: 2px; background: var(--md-primary); }
 input[type=color] { width: 48px; height: 40px; padding: 4px; border-radius: var(--md-shape-s); cursor: pointer; }
 
+/* On-device wake word (kws): native controls restyled to the theme */
+.kws-check { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 4px; cursor: pointer; }
+.kws-check input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; flex: none;
+  width: 20px; height: 20px; min-width: 20px; padding: 0; margin: 0;
+  border: 2px solid var(--md-outline); border-radius: 2px; background: transparent;
+  cursor: pointer; position: relative;
+  transition: background 0.15s var(--md-ease), border-color 0.15s var(--md-ease);
+}
+.kws-check input[type="checkbox"]:hover { border-color: var(--md-on-surface); }
+.kws-check input[type="checkbox"]:checked { background: var(--md-primary); border-color: var(--md-primary); }
+.kws-check input[type="checkbox"]:checked::after {
+  content: ""; position: absolute; left: 5px; top: 1px; width: 6px; height: 11px;
+  border: solid var(--md-on-primary); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.kws-check input[type="checkbox"]:focus-visible { outline: none; border-color: var(--md-primary); box-shadow: inset 0 0 0 1px var(--md-primary); }
+.kws-file-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.kws-file-row .btn { cursor: pointer; }
+#kws-file-name { color: var(--md-on-surface-variant); font-size: 14px; }
+
 /* Login */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--md-surface-container); }
 .login-card {
@@ -256,6 +276,7 @@ input[type=color] { width: 48px; height: 40px; padding: 4px; border-radius: var(
 
 /* Devices: a list with selectable items */
 .devices-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start; }
+.devices-layout:has(> .device-list[hidden]) { grid-template-columns: 1fr; }
 .device-list {
   display: flex; flex-direction: column; gap: 4px; padding: 8px;
   background: var(--md-surface-container-low); border-radius: var(--md-shape-l);
@@ -339,8 +360,9 @@ input[type=color] { width: 48px; height: 40px; padding: 4px; border-radius: var(
 .switch input:checked + .switch-track .switch-handle { width: 24px; height: 24px; margin-left: 22px; background: var(--md-on-primary); }
 .switch input:focus-visible + .switch-track { outline: 3px solid var(--md-primary); outline-offset: 2px; }
 
-.empty-state { text-align: center; padding: 48px 16px; }
+.empty-state { text-align: center; padding: 40px 24px; }
 .empty-state .orb { width: 64px; height: 64px; margin: 0 auto 16px; }
+.empty-state p { max-width: 560px; margin: 8px auto 16px; }
 .empty-state pre {
   text-align: left; display: inline-block; max-width: 100%; overflow-x: auto;
   background: var(--md-surface-container-highest); padding: 12px 16px; border-radius: var(--md-shape-s); font-size: 13px;
@@ -452,6 +474,14 @@ body:not(.tunable) .tunable { display: none; }
 .surface select { width: auto; }
 .surface .facts { border-top: 1px solid var(--md-outline-variant); padding-top: 16px; }
 
+/* Equalizer: one row per band */
+.eq-bands { display: grid; grid-template-columns: minmax(120px, 1.4fr) repeat(3, minmax(70px, 1fr)); gap: 8px; align-items: center; }
+.eq-bands input { padding: 8px 10px; height: 40px; font-size: 14px; }
+@media (max-width: 480px) {
+  .eq-bands { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .eq-bands > span { display: none; }
+}
+
 .plugin-errors { margin: 8px 0 0; padding-left: 20px; }
 .plugin .tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .plugin .tools code { font-size: 12px; }
@@ -465,3 +495,25 @@ body:not(.tunable) .tunable { display: none; }
 .catalog-speakers { flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
 .catalog-speaker { gap: 6px; align-items: center; }
 .badge[title] { cursor: help; }
+
+/* Embedded plugin pages (declarative SDK UI and sandboxed HTML iframe) */
+.plugin-frame { width: 100%; min-height: 240px; border: 0; border-radius: var(--md-shape-m); background: transparent; display: block; }
+.pui-stack { display: flex; flex-direction: column; gap: 16px; }
+.pui-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pui-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 720px) { .pui-grid3 { grid-template-columns: 1fr; } }
+.pui-heading { margin: 12px 0 6px; font-size: 16px; font-weight: 500; }
+.pui-divider { border: 0; border-top: 1px solid var(--md-outline-variant); margin: 12px 0; }
+.pui-details { margin-top: 12px; border-top: 1px solid var(--md-outline-variant); padding-top: 10px; }
+.pui-details > summary { cursor: pointer; color: var(--md-on-surface-variant); font-size: 14px; margin-bottom: 10px; }
+.pui-code { background: var(--md-surface-container-highest); border: 1px dashed var(--md-primary); border-radius: var(--md-shape-m); padding: 12px 14px; margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+.pui-code-val { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 20px; font-weight: 600; letter-spacing: 2px; word-break: break-all; user-select: all; }
+.pui-kv { display: flex; gap: 8px; align-items: baseline; font-size: 14px; margin: 4px 0; }
+.pui-alert { border-radius: var(--md-shape-s); padding: 10px 14px; font-size: 14px; margin: 8px 0; word-break: break-word; }
+.pui-alert.ok { background: var(--md-success-container); color: var(--md-success); }
+.pui-alert.warn { background: var(--md-warn-container); color: var(--md-warn); }
+.pui-alert.error { background: var(--md-error-container); color: var(--md-on-error-container); }
+.pui-alert.info { background: var(--md-info-container); color: var(--md-info); }
+.pui-form { margin-top: 10px; }
+.pui-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; margin: 6px 0; }
+.pui-check input { width: auto; }

@@ -101,15 +101,29 @@ type Plugin struct {
 	speechFuncs  map[string]SpeechHandler
 	httpSpec     *HTTPSpec
 	httpHandler  http.Handler
+	pages        []PageSpec
+	pageHandlers map[string]pageEntry
 
 	conn *jsonrpc.Conn
+}
+
+type pageEntry struct {
+	mode   string
+	ui     PageHandler
+	render func(context.Context) (HTMLPageContent, error)
+}
+
+// PageHandler implements a declarative SDK page rendered natively by the admin panel.
+type PageHandler struct {
+	Render func(ctx context.Context) ([]UINode, error)
+	Action func(ctx context.Context, a PageActionParams) (PageActionResult, error)
 }
 
 // New returns an empty plugin.
 func New() *Plugin {
 	return &Plugin{
 		handlers: map[string]ToolFunc{}, provHandlers: map[string]ProviderHandler{},
-		speechFuncs: map[string]SpeechHandler{},
+		speechFuncs: map[string]SpeechHandler{}, pageHandlers: map[string]pageEntry{},
 	}
 }
 
@@ -195,7 +209,7 @@ func (p *Plugin) handle(ctx context.Context, stop context.CancelFunc, method str
 		defer p.mu.Unlock()
 		return InitializeResult{
 			Protocol: ProtocolVersion, Tools: p.tools, Events: p.events,
-			Instructions: p.instructions, Providers: p.providers, Speech: p.speech, HTTP: p.httpSpec,
+			Instructions: p.instructions, Providers: p.providers, Speech: p.speech, HTTP: p.httpSpec, Pages: p.pages,
 		}, nil
 
 	case MethodToolCall:
@@ -291,6 +305,49 @@ func (p *Plugin) handle(ctx context.Context, stop context.CancelFunc, method str
 			return HTTPResponse{Status: http.StatusNotFound}, nil
 		}
 		return serveHTTP(ctx, h, hr), nil
+
+	case MethodPageRender:
+		var pr PageRenderParams
+		if err := json.Unmarshal(params, &pr); err != nil {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+		}
+		p.mu.Lock()
+		pe, ok := p.pageHandlers[pr.Page]
+		p.mu.Unlock()
+		if !ok {
+			return nil, fmt.Errorf("unknown page %q", pr.Page)
+		}
+		if pe.mode == PageModeHTML {
+			c, err := pe.render(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return PageRenderResult{HTML: c.HTML, Style: c.Style, Script: c.Script}, nil
+		}
+		if pe.ui.Render == nil {
+			return PageRenderResult{}, nil
+		}
+		nodes, err := pe.ui.Render(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return PageRenderResult{Nodes: nodes}, nil
+
+	case MethodPageAction:
+		var pa PageActionParams
+		if err := json.Unmarshal(params, &pa); err != nil {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+		}
+		p.mu.Lock()
+		pe, ok := p.pageHandlers[pa.Page]
+		p.mu.Unlock()
+		if !ok || pe.mode != PageModeUI || pe.ui.Action == nil {
+			return nil, fmt.Errorf("page %q has no action handler", pa.Page)
+		}
+		if pa.Values == nil {
+			pa.Values = map[string]any{}
+		}
+		return pe.ui.Action(ctx, pa)
 
 	case MethodShutdown:
 		// Answer first, then stop reading.
@@ -459,6 +516,28 @@ func (p *Plugin) HTTP(h http.Handler, public bool) {
 	defer p.mu.Unlock()
 	p.httpHandler = h
 	p.httpSpec = &HTTPSpec{Public: public}
+}
+
+// Page registers a declarative SDK page rendered natively as a tab inside the
+// admin panel. Server only.
+func (p *Plugin) Page(spec PageSpec, h PageHandler) {
+	spec.Mode = PageModeUI
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pages = append(p.pages, spec)
+	p.pageHandlers[spec.Name] = pageEntry{mode: PageModeUI, ui: h}
+}
+
+// HTMLPage registers a custom HTML/CSS/JS page embedded inside the admin panel
+// in a sandboxed opaque-origin iframe. The page communicates with the plugin's
+// HTTP handler via the injected window.marusya bridge without access to panel
+// cookies, tokens, or parent DOM. Server only.
+func (p *Plugin) HTMLPage(spec PageSpec, render func(ctx context.Context) (HTMLPageContent, error)) {
+	spec.Mode = PageModeHTML
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pages = append(p.pages, spec)
+	p.pageHandlers[spec.Name] = pageEntry{mode: PageModeHTML, render: render}
 }
 
 // serveHTTP runs h on a request from the host.

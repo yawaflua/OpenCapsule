@@ -96,10 +96,11 @@ type Status struct {
 	Tools       []string        `json:"tools"`
 	Config      json.RawMessage `json:"config,omitempty"`
 	// What a server plugin implements besides tools.
-	Providers    []string `json:"providers,omitempty"`
-	Speech       []string `json:"speech,omitempty"`
-	HTTP         string   `json:"http,omitempty"` // "", "login" or "public"
-	Instructions string   `json:"instructions,omitempty"`
+	Providers    []string             `json:"providers,omitempty"`
+	Speech       []string             `json:"speech,omitempty"`
+	HTTP         string               `json:"http,omitempty"` // "", "login" or "public"
+	Pages        []pluginsdk.PageSpec `json:"pages,omitempty"`
+	Instructions string               `json:"instructions,omitempty"`
 }
 
 // state is persisted in Config.StateFile.
@@ -361,6 +362,9 @@ func (m *Manager) List() []Status {
 			s.HTTP = "public"
 		case h != nil:
 			s.HTTP = "login"
+		}
+		if len(in.caps.pages) > 0 {
+			s.Pages = append([]pluginsdk.PageSpec(nil), in.caps.pages...)
 		}
 		s.Instructions = in.caps.instructions
 		if in.state == StateRunning {

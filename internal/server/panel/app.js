@@ -107,6 +107,7 @@ const actionNames = {
   "home_find": "умный дом: найти", "home_control": "умный дом",
   "ring.set": "кольцо", "ring.reset": "кольцо как обычно", "display.show": "экран", "display.reset": "экран как обычно",
   "sensors.get": "датчики", "ring_set": "кольцо",
+  "eq.get": "эквалайзер", "eq.set": "эквалайзер", "eq.reset": "эквалайзер: стандартный",
 };
 
 function deviceName(sessionOrDevice) {
@@ -152,6 +153,10 @@ function selectTab(name) {
   for (const t of $$(".tab")) t.setAttribute("aria-selected", t.dataset.tab === name);
   for (const p of $$(".tabpane")) p.hidden = p.id !== "tab-" + name;
   try { localStorage.setItem("marusya-tab", name); } catch { /* private mode */ }
+  if (name.startsWith("plugin:")) {
+    const [, pluginId, pageName] = name.split(":");
+    if (pluginId && pageName) loadPluginPage(pluginId, pageName);
+  }
 }
 for (const t of $$(".tab")) t.addEventListener("click", () => selectTab(t.dataset.tab));
 
@@ -317,6 +322,7 @@ $("#install-form").addEventListener("submit", async (e) => {
     port: Number($("#inst-port").value) || 22,
     name: $("#inst-name").value,
     dbus: $("#inst-dbus").checked,
+    sound: $("#inst-sound").checked,
     airplay: $("#inst-airplay").checked,
     spotify: $("#inst-spotify").checked,
   };
@@ -488,6 +494,12 @@ function renderDetail() {
   for (const c of sayForm.elements) c.disabled = !d.can_say || d.state !== "idle";
 
   const live = state.live[d.session] || {};
+  // The bands are filled only when they come from the speaker, so the
+  // periodic re-render does not undo what is being typed.
+  if (live.eqFresh && live.eq) {
+    fillEQ(box, live.eq);
+    live.eqFresh = false;
+  }
   if (live.volume != null) {
     const vol = f(box, "vol");
     if (document.activeElement !== vol) vol.value = live.volume;
@@ -643,6 +655,9 @@ async function loadLive(session) {
     jobs.push(command(session, "media.status").then((r) => { live.media = r.data; }));
   }
   if (caps.has("sensors.get")) jobs.push(loadSurface(session));
+  if (caps.has("eq.get")) {
+    jobs.push(command(session, "eq.get").then((r) => { live.eq = r.data; live.eqFresh = true; }));
+  }
   await Promise.allSettled(jobs);
   if (state.selected === session) renderDetail();
 }
@@ -794,6 +809,21 @@ function wireDetail(box, session) {
     b.addEventListener("click", () => surfaceCmd(b, "display.show", { mode: b.dataset.disp, brightness: dispBri(), seconds: hold() }));
   }
   f(box, "disp-reset").addEventListener("click", (e) => surfaceCmd(e.target, "display.reset", {}));
+
+  buildEQ(box);
+  const eqCmd = async (btn, action, args) => {
+    const r = await run(btn, () => command(session, action, args), action === "eq.reset" ? "Стандартный звук" : "Эквалайзер сохранён");
+    if (r) {
+      live().eq = r.data;
+      live().eqFresh = true;
+      renderDetail();
+    }
+  };
+  f(box, "eq-apply").addEventListener("click", (e) => {
+    const bands = readEQ(box);
+    if (bands) eqCmd(e.target, "eq.set", { bands });
+  });
+  f(box, "eq-reset").addEventListener("click", (e) => eqCmd(e.target, "eq.reset", {}));
   const bri = f(box, "disp-bri");
   bri.addEventListener("input", () => (f(box, "disp-bri-value").textContent = bri.value > 0 ? `${bri.value}%` : "по датчику"));
   // Brightness keeps what the display shows now (the face if nothing).
@@ -825,6 +855,58 @@ function wireDetail(box, session) {
     if (r) toast(r.data?.title ? `Играет: ${r.data.title}` : "Включила");
     setTimeout(() => loadLive(session), 1500);
   });
+}
+
+// Equalizer bands, as the Eq4p LADSPA plugin numbers its modes. The limits
+// match models.EQBand.Validate on the speaker.
+const eqModes = [[-1, "выключена"], [0, "низкие (полка)"], [1, "пик / провал"], [2, "высокие (полка)"]];
+const eqFields = [
+  ["freq", "Частота, Гц", 20, 14000, 1],
+  ["q", "Ширина Q", 0, 1, 0.05],
+  ["gain", "Усиление, дБ", -24, 12, 0.5],
+];
+
+function buildEQ(box) {
+  const grid = f(box, "eq-bands");
+  for (let i = 0; i < 4; i++) {
+    grid.append(el("select", { "data-eq": `${i}.mode`, "aria-label": `Полоса ${i + 1}: тип` },
+      ...eqModes.map(([v, t]) => el("option", { value: v, text: `${i + 1}: ${t}` }))));
+    for (const [k, label, min, max, step] of eqFields) {
+      grid.append(el("input", { type: "number", min, max, step, required: true, "data-eq": `${i}.${k}`, "aria-label": `Полоса ${i + 1}: ${label}` }));
+    }
+  }
+}
+
+function fillEQ(box, eq) {
+  (eq.bands || []).forEach((b, i) => {
+    for (const k of ["mode", "freq", "q", "gain"]) {
+      const input = $(`[data-eq="${i}.${k}"]`, box);
+      if (input) input.value = b[k];
+    }
+  });
+  f(box, "eq-state").textContent = eq.custom ? "свои настройки" : "стандартный";
+  f(box, "eq-reset").disabled = !eq.custom;
+}
+
+// readEQ returns the bands from the form, or null after pointing at the
+// first wrong field.
+function readEQ(box) {
+  const bands = [];
+  for (let i = 0; i < 4; i++) {
+    const band = { mode: Number($(`[data-eq="${i}.mode"]`, box).value) };
+    for (const [k, label, min, max] of eqFields) {
+      const input = $(`[data-eq="${i}.${k}"]`, box);
+      const v = input.valueAsNumber;
+      if (!Number.isFinite(v) || v < min || v > max) {
+        toast(`Полоса ${i + 1}: ${label.toLowerCase()} — от ${min} до ${max}`, true);
+        input.focus();
+        return null;
+      }
+      band[k] = v;
+    }
+    bands.push(band);
+  }
+  return bands;
 }
 
 async function loadSurface(session) {
@@ -981,6 +1063,8 @@ function renderSettings() {
   $("#set-model").value = s.model || "";
   $("#set-wake").value = s.wake_words || "";
   $("#set-wake").disabled = !state.info.wake;
+  $("#set-kws").checked = !!s.kws_enabled;
+  renderKWS();
   $("#wake-hint").textContent = state.info.wake
     ? "Русские слова ищет Vosk (быстро), остальные (иврит, латиница) ищет Whisper. Пустое поле — слушать только кнопку и штатный детектор колонки."
     : "Распознаватель на сервере не подключён: задайте MARUSYA_WAKE_URL и запустите контейнер marusya-wake.";
@@ -992,6 +1076,59 @@ function renderSettings() {
     ? "Изменения сохраняются на сервере и переживут перезапуск."
     : "Изменения действуют до перезапуска сервера. Чтобы они сохранялись, задайте MARUSYA_SETTINGS_FILE.";
 }
+
+function renderKWS() {
+  const k = state.info.kws;
+  const out = $("#kws-status");
+  if (!k) {
+    out.textContent = "";
+    return;
+  }
+  let t = k.binary_present
+    ? "Бинарь kws на сервере есть."
+    : "Бинаря kws на сервере нет (положите kws-linux-arm64 рядом с бинарём агента).";
+  t += k.model_present
+    ? ` Модель загружена: ${(k.model_sha256 || "").slice(0, 12)}…, ${(k.model_size / 1048576).toFixed(1)} МБ.`
+    : " Модель не загружена — выберите свой model.bin ниже.";
+  if (state.info.settings.kws_enabled && (!k.binary_present || !k.model_present)) {
+    t += " Локальный споттер включится только когда на сервере есть и бинарь, и модель (до этого работает серверный).";
+  }
+  out.textContent = t;
+}
+
+$("#kws-file").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  $("#kws-file-name").textContent = f ? f.name : "";
+});
+
+$("#kws-upload-btn").addEventListener("click", async () => {
+  const input = $("#kws-file");
+  const out = $("#kws-status");
+  if (!input.files.length) {
+    out.textContent = "Сначала выберите файл model.bin.";
+    return;
+  }
+  const fd = new FormData();
+  fd.append("file", input.files[0]);
+  const btn = $("#kws-upload-btn");
+  btn.disabled = true;
+  try {
+    const resp = await fetch("api/kws/model", {
+      method: "POST",
+      headers: { "X-Marusya-Panel": "1" },
+      credentials: "same-origin",
+      body: fd,
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) throw new Error((data && data.error) || resp.statusText);
+    state.info.kws = await api("GET", "kws");
+    renderKWS();
+  } catch (ex) {
+    out.textContent = "Ошибка загрузки: " + ex.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 $("#settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1006,6 +1143,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     voice: $("#set-voice").value,
     model: $("#set-model").value,
     wake_words: $("#set-wake").value,
+    kws_enabled: $("#set-kws").checked,
   };
   const btn = $("button[type=submit]", e.target);
   btn.disabled = true;
@@ -1234,6 +1372,7 @@ function renderPlugins() {
         pluginCaps(v)),
       actions));
   }
+  renderPluginTabs();
 }
 
 // pluginCaps shows what a server plugin implements besides functions.
@@ -1242,9 +1381,303 @@ function pluginCaps(v) {
   for (const p of v.providers || []) caps.push(el("code", { text: `модель: ${v.id}/${p}`, title: "Тип провайдера «Плагин» на вкладке «Провайдеры»" }));
   for (const sp of v.speech || []) caps.push(el("code", { text: `речь: ${v.id}/${sp}` }));
   if (v.instructions) caps.push(el("code", { text: "дополняет инструкцию", title: v.instructions }));
+  for (const pg of v.pages || []) {
+    const tabId = `plugin:${v.id}:${pg.name}`;
+    caps.push(el("button", { class: "btn tonal small", type: "button", text: pg.title || pg.name,
+      onclick: () => selectTab(tabId) }));
+  }
   if (v.http) caps.push(el("a", { href: `/plugins/${encodeURIComponent(v.id)}/`, target: "_blank", rel: "noreferrer",
     text: v.http === "public" ? "веб-страница (публичная)" : "веб-страница" }));
   return caps.length ? el("div", { class: "tools" }, ...caps) : null;
+}
+
+// ---------- embedded plugin pages ----------
+
+const pluginFrames = new Map(); // tabId -> { pluginId, iframe }
+
+function pluginTabIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5Zm2 2v10h12V7H6Zm2 2h8v2H8V9Zm0 4h5v2H8v-2Z");
+  svg.append(path);
+  return el("span", { class: "tab-icon" }, svg);
+}
+
+function renderPluginTabs() {
+  const nav = $(".tabs");
+  const main = $(".main");
+  if (!nav || !main) return;
+  const want = [];
+  for (const v of state.plugins?.plugins || []) {
+    if (v.state !== "running") continue;
+    for (const pg of v.pages || []) {
+      want.push({ tabId: `plugin:${v.id}:${pg.name}`, pluginId: v.id, page: pg });
+    }
+  }
+  const activeTab = $(".tab[aria-selected='true']")?.dataset.tab || "devices";
+  const wantIds = new Set(want.map((w) => w.tabId));
+
+  for (const btn of $$(".tab.plugin-tab")) {
+    if (!wantIds.has(btn.dataset.tab)) btn.remove();
+  }
+  for (const pane of $$(".tabpane.plugin-page")) {
+    const id = pane.id.replace(/^tab-/, "");
+    if (!wantIds.has(id)) {
+      pane.remove();
+      pluginFrames.delete(id);
+    }
+  }
+
+  for (const w of want) {
+    let btn = $(`.tab[data-tab="${CSS.escape(w.tabId)}"]`);
+    if (!btn) {
+      btn = el("button", { class: "tab plugin-tab", role: "tab", "data-tab": w.tabId, "aria-selected": "false" },
+        pluginTabIcon(),
+        el("span", { class: "tab-label", text: w.page.title || w.page.name }));
+      btn.addEventListener("click", () => selectTab(w.tabId));
+      nav.append(btn);
+    } else {
+      $(".tab-label", btn).textContent = w.page.title || w.page.name;
+    }
+    let pane = document.getElementById("tab-" + w.tabId);
+    if (!pane) {
+      pane = el("section", { id: "tab-" + w.tabId, class: "tabpane plugin-page", hidden: true });
+      main.append(pane);
+    }
+  }
+
+  if (activeTab.startsWith("plugin:") && !wantIds.has(activeTab)) {
+    selectTab("devices");
+  }
+}
+
+async function loadPluginPage(pluginId, pageName) {
+  const tabId = `plugin:${pluginId}:${pageName}`;
+  const pane = document.getElementById("tab-" + tabId);
+  if (!pane) return;
+  pane.replaceChildren(el("div", { class: "card" }, el("p", { class: "muted", text: "Загрузка страницы плагина…" })));
+  try {
+    const data = await api("GET", `plugins/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pageName)}`);
+    if (data.mode === "html") {
+      renderPluginHTMLPage(pane, tabId, pluginId, data);
+    } else {
+      renderPluginUIPage(pane, pluginId, pageName, data.nodes || []);
+    }
+  } catch (ex) {
+    pane.replaceChildren(el("div", { class: "card" },
+      el("p", { class: "error", text: ex.message }),
+      el("button", { class: "btn outlined small", type: "button", text: "Повторить",
+        onclick: () => loadPluginPage(pluginId, pageName) })));
+  }
+}
+
+function renderPluginHTMLPage(pane, tabId, pluginId, data) {
+  // Opaque-origin sandbox: no allow-same-origin, so the iframe cannot read
+  // cookies, localStorage, parent DOM, or call /panel/api/* directly.
+  const iframe = el("iframe", {
+    class: "plugin-frame",
+    sandbox: "allow-scripts allow-forms",
+    referrerpolicy: "no-referrer",
+    title: data.title || pluginId,
+  });
+  iframe.srcdoc = data.srcdoc || "";
+  pluginFrames.set(tabId, { pluginId, iframe });
+  pane.replaceChildren(iframe);
+}
+
+window.addEventListener("message", async (e) => {
+  const d = e.data;
+  if (!d || typeof d.type !== "string" || !d.type.startsWith("marusya-plugin-")) return;
+  let owner = null;
+  for (const entry of pluginFrames.values()) {
+    if (entry.iframe.contentWindow === e.source) {
+      owner = entry;
+      break;
+    }
+  }
+  if (!owner) return;
+
+  if (d.type === "marusya-plugin-resize") {
+    const h = Math.max(120, Math.min(4000, Number(d.height) || 240));
+    owner.iframe.style.height = h + "px";
+    return;
+  }
+  if (d.type === "marusya-plugin-toast") {
+    if (d.text) toast(String(d.text), !!d.error);
+    return;
+  }
+  if (d.type === "marusya-plugin-fetch") {
+    try {
+      const res = await api("POST", `plugins/${encodeURIComponent(owner.pluginId)}/proxy`, {
+        method: d.method || "GET",
+        path: d.path || "/",
+        headers: d.headers || {},
+        body: d.body || "",
+      });
+      owner.iframe.contentWindow?.postMessage({ type: "marusya-plugin-fetch-res", id: d.id, ...res }, "*");
+    } catch (ex) {
+      owner.iframe.contentWindow?.postMessage({ type: "marusya-plugin-fetch-res", id: d.id, error: ex.message }, "*");
+    }
+  }
+});
+
+function renderPluginUIPage(pane, pluginId, pageName, nodes) {
+  const ctx = {
+    async action(btn, actionName, values) {
+      const origText = btn ? btn.textContent : "";
+      if (btn) btn.textContent = "Выполняется…";
+      let res;
+      try {
+        res = await run(btn, () =>
+          api("POST", `plugins/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pageName)}/action`, {
+            action: actionName,
+            values: values || {},
+          }));
+      } finally {
+        if (btn && btn.isConnected) btn.textContent = origText;
+      }
+      if (!res) return;
+      if (res.error) toast(res.error, true);
+      else if (res.toast) toast(res.toast);
+      if (Array.isArray(res.nodes)) {
+        renderPluginUIPage(pane, pluginId, pageName, res.nodes);
+      }
+    },
+  };
+  const root = el("div", { class: "pui-stack" });
+  for (const n of nodes || []) {
+    const dom = renderUINode(n, ctx);
+    if (dom) root.append(dom);
+  }
+  pane.replaceChildren(root);
+}
+
+function uiBadgeClass(tone) {
+  if (tone === "ok") return "badge idle";
+  if (tone === "warn") return "badge busy";
+  if (tone === "error") return "badge error";
+  if (tone === "info") return "badge listening";
+  return "badge off";
+}
+
+function uiBtnClass(n) {
+  const parts = ["btn"];
+  if (n.variant === "primary" || n.variant === "tonal" || n.variant === "outlined" || n.variant === "text") parts.push(n.variant);
+  else parts.push("tonal");
+  if (n.small) parts.push("small");
+  return parts.join(" ");
+}
+
+function renderUINode(n, ctx) {
+  if (!n || typeof n !== "object") return null;
+  const kids = () => (n.children || []).map((c) => renderUINode(c, ctx)).filter(Boolean);
+
+  switch (n.kind) {
+    case "card": {
+      const box = el("div", { class: "card" });
+      if (n.title) box.append(el("h2", { text: n.title }));
+      box.append(...kids());
+      return box;
+    }
+    case "row":
+      return el("div", { class: "row pui-row" }, ...kids());
+    case "grid":
+      return el("div", { class: n.cols === 3 ? "pui-grid3" : "grid2" }, ...kids());
+    case "details":
+      return el("details", { class: "pui-details" }, el("summary", { text: n.title || "Подробнее" }), ...kids());
+    case "divider":
+      return el("hr", { class: "pui-divider" });
+    case "heading":
+      return el("h3", { class: "pui-heading", text: n.text || "" });
+    case "text":
+      return el("p", { text: n.text || "" });
+    case "muted":
+      return el("p", { class: "muted", text: n.text || "" });
+    case "badge":
+      return el("span", { class: uiBadgeClass(n.tone), text: n.text || "" });
+    case "alert":
+      return el("div", { class: "pui-alert " + (n.tone || "info"), text: n.text || "" });
+    case "code": {
+      const copyBtn = n.copyable ? el("button", {
+        class: "btn outlined small", type: "button", text: "Копировать",
+        onclick: async (e) => {
+          try {
+            await navigator.clipboard.writeText(n.value || "");
+            toast("Скопировано");
+          } catch {
+            toast("Не удалось скопировать", true);
+          }
+        },
+      }) : null;
+      return el("div", { class: "pui-code" },
+        n.label ? el("small", { class: "muted", text: n.label }) : null,
+        el("div", { class: "row" }, el("code", { class: "pui-code-val", text: n.value || "" }), copyBtn));
+    }
+    case "chips":
+      return el("div", { class: "tools pui-chips" }, ...(n.items || []).map((it) => el("code", { text: it })));
+    case "kv":
+      return el("div", { class: "pui-kv" },
+        el("span", { class: "muted", text: n.label || "" }),
+        el("strong", { text: n.value || "" }));
+    case "button": {
+      const btn = el("button", { class: uiBtnClass(n), type: "button", text: n.label || "Действие", disabled: !!n.disabled });
+      if (n.action) btn.addEventListener("click", () => ctx.action(btn, n.action, n.values || {}));
+      return btn;
+    }
+    case "form": {
+      const form = el("form", { class: "pui-form", autocomplete: "off" }, ...kids());
+      const submit = el("button", { class: "btn primary", type: "submit", text: n.label || "Отправить" });
+      form.append(el("div", { class: "actions" }, submit));
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const values = Object.assign({}, n.values || {});
+        for (const field of form.elements) {
+          if (!field.name) continue;
+          if (field.type === "checkbox") values[field.name] = field.checked;
+          else values[field.name] = field.value;
+        }
+        ctx.action(submit, n.action, values);
+      });
+      return form;
+    }
+    case "input":
+    case "password":
+      return el("label", { class: "field" },
+        n.label ? el("span", { text: n.label }) : null,
+        el("input", {
+          type: n.kind === "password" ? "password" : "text",
+          name: n.name || "",
+          placeholder: n.placeholder || "",
+          value: n.value || "",
+          disabled: !!n.disabled,
+          spellcheck: "false",
+        }));
+    case "textarea": {
+      const ta = el("textarea", {
+        name: n.name || "",
+        placeholder: n.placeholder || "",
+        rows: n.rows || 4,
+        disabled: !!n.disabled,
+        spellcheck: "false",
+      });
+      ta.value = n.value || "";
+      return el("label", { class: "field" }, n.label ? el("span", { text: n.label }) : null, ta);
+    }
+    case "select": {
+      const sel = el("select", { name: n.name || "", disabled: !!n.disabled },
+        ...(n.options || []).map((o) => el("option", { value: o.value, text: o.label || o.value })));
+      if (n.value) sel.value = n.value;
+      return el("label", { class: "field" }, n.label ? el("span", { text: n.label }) : null, sel);
+    }
+    case "checkbox":
+      return el("label", { class: "pui-check" },
+        el("input", { type: "checkbox", name: n.name || "", checked: !!n.checked, disabled: !!n.disabled }),
+        el("span", { text: n.label || "" }));
+    default:
+      return null;
+  }
 }
 
 function renderDevicePlugins() {

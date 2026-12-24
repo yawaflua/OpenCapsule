@@ -25,10 +25,12 @@ var pluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 
 // pluginManifest is the part of plugin.json the registry checks.
 type pluginManifest struct {
-	ID      string          `json:"id"`
-	Version string          `json:"version"`
-	Server  json.RawMessage `json:"server"`
-	Agent   json.RawMessage `json:"agent"`
+	ID          string          `json:"id"`
+	Version     string          `json:"version"`
+	Description string          `json:"description"`
+	Server      json.RawMessage `json:"server"`
+	Agent       json.RawMessage `json:"agent"`
+	Readme      string          `json:"-"`
 }
 
 // environment is where the plugin runs, by the sides set in plugin.json.
@@ -56,8 +58,9 @@ func readPluginManifest(archive []byte) (pluginManifest, error) {
 		return manifest, status.Error(codes.InvalidArgument, "archive must be a ZIP file")
 	}
 	var (
-		found *zip.File
-		roots = map[string]struct{}{}
+		found       *zip.File
+		readmeEntry *zip.File
+		roots       = map[string]struct{}{}
 	)
 	for _, file := range reader.File {
 		name := strings.TrimPrefix(file.Name, "./")
@@ -71,6 +74,11 @@ func readPluginManifest(archive []byte) (pluginManifest, error) {
 		if name == manifestFile || (strings.Count(name, "/") == 1 && path.Base(name) == manifestFile) {
 			if found == nil || name == manifestFile {
 				found = file
+			}
+		}
+		if strings.EqualFold(name, "README.md") || (strings.Count(name, "/") == 1 && strings.EqualFold(path.Base(name), "README.md")) {
+			if readmeEntry == nil || !strings.Contains(name, "/") {
+				readmeEntry = file
 			}
 		}
 	}
@@ -97,6 +105,14 @@ func readPluginManifest(archive []byte) (pluginManifest, error) {
 	}
 	if manifest.environment() == "" {
 		return manifest, status.Error(codes.InvalidArgument, "plugin.json: neither \"server\" nor \"agent\" is set")
+	}
+	if readmeEntry != nil {
+		if rc, err := readmeEntry.Open(); err == nil {
+			if raw, err := io.ReadAll(io.LimitReader(rc, 1<<20)); err == nil {
+				manifest.Readme = string(raw)
+			}
+			rc.Close()
+		}
 	}
 	return manifest, nil
 }
