@@ -82,13 +82,19 @@ type audioBridge struct {
 	lastVol          int
 	playingOnSpeaker bool
 	canSeek          bool
+	duckedBySpeaker  bool
 	ignoreBeforeAtMs int64
 	hasState         bool
 	current          PlayerState
+	currentDurMs     int64
 	connected        bool
 	lastErr          string
 	proxyBase        string
 	mediaSrv         *http.Server
+	apiBase          string
+	apiToken         string
+	endTimer         *time.Timer
+	playGen          uint64
 	metaCache        map[string]audioMeta
 	trackFileCache   map[string]string
 }
@@ -250,8 +256,10 @@ func (b *audioBridge) SetTargetDevice(dev string) {
 	b.lastStatus = ""
 	b.playingOnSpeaker = false
 	b.canSeek = false
+	b.duckedBySpeaker = false
 	b.ignoreBeforeAtMs = 0
 	b.lastVol = -1
+	b.cancelEndTimerLocked()
 	b.mu.Unlock()
 	_, _, _, dataDir := b.local.BridgeInfo()
 	if dataDir != "" {
@@ -613,8 +621,81 @@ func scoreAudioMeta(m audioMeta, wantTitle string, wantArtists []string, wantDur
 	return score
 }
 
+func (b *audioBridge) cancelEndTimerLocked() {
+	b.playGen++
+	if b.endTimer != nil {
+		b.endTimer.Stop()
+		b.endTimer = nil
+	}
+}
+
+// armEndTimerLocked schedules a POST /v1/player/next call when the current
+// track finishes. nikgobd runs with NIKGOB_NO_AUDIO=1 (NullPlayback), which
+// does not emit TrackEnded events on its own.
+func (b *audioBridge) armEndTimerLocked(ctx context.Context, trackID string, durMs, posMs int64, rate float64, apiBase, token string) {
+	b.cancelEndTimerLocked()
+	if trackID == "" || durMs <= 0 || apiBase == "" || token == "" {
+		return
+	}
+	if rate <= 0 {
+		rate = 1.0
+	}
+	remMs := float64(durMs-posMs)/rate + 600
+	if remMs < 200 {
+		remMs = 200
+	}
+	gen := b.playGen
+	b.endTimer = time.AfterFunc(time.Duration(remMs)*time.Millisecond, func() {
+		b.mu.Lock()
+		ok := b.playGen == gen && b.current.Status == "playing" && b.lastTrackID == trackID && !b.duckedBySpeaker
+		b.mu.Unlock()
+		if !ok || ctx.Err() != nil {
+			return
+		}
+		b.postNikgob(ctx, apiBase, token, "/v1/player/next", nil)
+	})
+}
+
+// OnSpeakerState pauses nikgobd while the target speaker is listening,
+// thinking, or speaking (e.g. during marusya-ask announcements or voice turns),
+// and resumes once the speaker returns to idle.
+func (b *audioBridge) OnSpeakerState(ctx context.Context, device, state string) {
+	b.mu.Lock()
+	target := b.targetDevice
+	if target != "" && device != "" && target != device {
+		b.mu.Unlock()
+		return
+	}
+	apiBase, token := b.apiBase, b.apiToken
+	if apiBase == "" || token == "" {
+		b.mu.Unlock()
+		apiBase, _, token, _ = b.local.BridgeInfo()
+		b.mu.Lock()
+	}
+	switch {
+	case state != "idle" && state != "":
+		if b.current.Status == "playing" && !b.duckedBySpeaker {
+			b.duckedBySpeaker = true
+			b.cancelEndTimerLocked()
+			b.mu.Unlock()
+			b.postNikgob(ctx, apiBase, token, "/v1/player/pause", nil)
+			return
+		}
+	case state == "idle":
+		if b.duckedBySpeaker {
+			b.duckedBySpeaker = false
+			b.mu.Unlock()
+			b.postNikgob(ctx, apiBase, token, "/v1/player/resume", nil)
+			return
+		}
+	}
+	b.mu.Unlock()
+}
+
 func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, token string) {
 	b.mu.Lock()
+	b.apiBase = apiBase
+	b.apiToken = token
 	prevTrack := b.lastTrackID
 	prevStatus := b.lastStatus
 	prevPosMs := b.lastPosMs
@@ -682,6 +763,12 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 	}
 
 	startTrack := func(seekMs int64) {
+		b.mu.Lock()
+		b.cancelEndTimerLocked()
+		if trackID != prevTrack {
+			b.duckedBySpeaker = false
+		}
+		b.mu.Unlock()
 		if wasPlaying && (trackID != prevTrack || seeked) {
 			runCmd("media.control", map[string]any{"operation": "stop"})
 		}
@@ -695,6 +782,7 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 		var ok bool
 		seekable := true
 		startedPosMs := seekMs
+		durMs := ps.DurationMs
 		if b.probeAudio(ctx, upstream) {
 			playURL := upstream
 			if proxyBase != "" && seekMs > 0 {
@@ -706,16 +794,21 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 			// In Sound-only mode, nikgobd pulls the track into cache/remote/ over Mesh.
 			cacheFile := b.findMatchingCacheFile(ctx, dataDir, ps.Track, ps.DurationMs)
 			if cacheFile == "" {
-				for i := 0; i < 8 && cacheFile == ""; i++ {
+				for i := 0; i < 25 && cacheFile == ""; i++ {
 					select {
 					case <-ctx.Done():
 						return
-					case <-time.After(350 * time.Millisecond):
+					case <-time.After(100 * time.Millisecond):
 						cacheFile = b.findMatchingCacheFile(ctx, dataDir, ps.Track, ps.DurationMs)
 					}
 				}
 			}
 			if cacheFile != "" {
+				if durMs <= 0 {
+					if m := b.probeFileMeta(ctx, cacheFile); m.DurationMs > 0 {
+						durMs = m.DurationMs
+					}
+				}
 				ext := filepath.Ext(cacheFile)
 				if ext == "" || seekMs > 0 {
 					ext = ".wav"
@@ -749,6 +842,7 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 		b.canSeek = ok && seekable
 		if ok {
 			b.current.Status = "playing"
+			b.currentDurMs = durMs
 			b.lastStatus = "playing"
 			b.lastPosMs = startedPosMs
 			b.lastAtMs = nowMs
@@ -756,6 +850,7 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 			if pausedNikgob {
 				b.ignoreBeforeAtMs = nowMs + 350
 			}
+			b.armEndTimerLocked(ctx, trackID, durMs, startedPosMs, ps.Rate, apiBase, token)
 		}
 		b.mu.Unlock()
 	}
@@ -768,9 +863,20 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 		} else if prevStatus == "paused" && trackID == prevTrack && trackID != "" && wasPlaying {
 			if !runCmd("media.control", map[string]any{"operation": "play"}) {
 				startTrack(ps.PositionMs)
+			} else {
+				b.mu.Lock()
+				durMs := ps.DurationMs
+				if durMs <= 0 {
+					durMs = b.currentDurMs
+				}
+				b.armEndTimerLocked(ctx, trackID, durMs, ps.PositionMs, ps.Rate, apiBase, token)
+				b.mu.Unlock()
 			}
 		}
 	case "buffering":
+		b.mu.Lock()
+		b.cancelEndTimerLocked()
+		b.mu.Unlock()
 		if wasPlaying {
 			runCmd("media.control", map[string]any{"operation": "stop"})
 			b.mu.Lock()
@@ -778,6 +884,9 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 			b.mu.Unlock()
 		}
 	case "paused":
+		b.mu.Lock()
+		b.cancelEndTimerLocked()
+		b.mu.Unlock()
 		if prevStatus == "playing" && wasPlaying {
 			if !runCmd("media.control", map[string]any{"operation": "pause"}) {
 				b.mu.Lock()
@@ -790,8 +899,10 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 			runCmd("media.control", map[string]any{"operation": "stop"})
 		}
 		b.mu.Lock()
+		b.cancelEndTimerLocked()
 		b.playingOnSpeaker = false
 		b.canSeek = false
+		b.duckedBySpeaker = false
 		b.mu.Unlock()
 	}
 

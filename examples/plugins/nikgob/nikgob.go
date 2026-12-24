@@ -100,9 +100,10 @@ func (s Status) Equal(o Status) bool {
 
 // WireMessage is sent between the speaker half and the server half via plugin.send.
 type WireMessage struct {
-	Kind    string  `json:"kind"` // "status", "request", "reply"
+	Kind    string  `json:"kind"` // "status", "request", "reply", "speaker_state"
 	ID      string  `json:"id,omitempty"`
 	Action  string  `json:"action,omitempty"` // "refresh", "pair", "token"
+	State   string  `json:"state,omitempty"`
 	Ticket  string  `json:"ticket,omitempty"`
 	Name    string  `json:"name,omitempty"`
 	Preset  string  `json:"preset,omitempty"`

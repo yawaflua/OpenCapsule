@@ -581,3 +581,89 @@ func TestScoreAudioMeta(t *testing.T) {
 		t.Fatalf("right track scored %d, want >= 140", s)
 	}
 }
+
+func TestAudioBridgeDuckingAndAutoNext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	nextCh := make(chan struct{}, 1)
+	var apiMu sync.Mutex
+	var apiCalls []string
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/player/") {
+			apiMu.Lock()
+			apiCalls = append(apiCalls, r.Method+" "+r.URL.Path)
+			apiMu.Unlock()
+			if r.URL.Path == "/v1/player/next" {
+				select {
+				case nextCh <- struct{}{}:
+				default:
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/t1/audio") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mediaSrv.Close()
+
+	local := newLocalManager(ctx, execRunner{}, nil)
+	local.Configure(t.TempDir(), t.TempDir(), Config{})
+	cmd := &fakeCommander{}
+	br := newAudioBridge(local, cmd, nil)
+	br.SetTargetDevice("vk-mini")
+
+	// Start a short track (duration 500ms, already at 400ms).
+	br.applyState(ctx, PlayerState{
+		Status:     "playing",
+		Track:      &NowTrack{ID: "t1", Title: "Short", Artists: []string{"Artist"}},
+		PositionMs: 400,
+		DurationMs: 500,
+		Rate:       1.0,
+		Volume:     0.5,
+	}, mediaSrv.URL, "tok123")
+
+	// Speaker starts speaking (e.g. marusya-ask) -> must pause nikgobd and cancel auto-next.
+	br.OnSpeakerState(ctx, "vk-mini", "speaking")
+	// Speaker returns to idle -> must resume nikgobd.
+	br.OnSpeakerState(ctx, "vk-mini", "idle")
+
+	// Simulate nikgobd resuming after idle so auto-next timer is re-armed.
+	br.applyState(ctx, PlayerState{
+		Status:     "paused",
+		Track:      &NowTrack{ID: "t1", Title: "Short"},
+		PositionMs: 400,
+		DurationMs: 500,
+		Volume:     0.5,
+	}, mediaSrv.URL, "tok123")
+	br.applyState(ctx, PlayerState{
+		Status:     "playing",
+		Track:      &NowTrack{ID: "t1", Title: "Short"},
+		PositionMs: 400,
+		DurationMs: 500,
+		Rate:       1.0,
+		Volume:     0.5,
+	}, mediaSrv.URL, "tok123")
+
+	select {
+	case <-nextCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected POST /v1/player/next when track ended")
+	}
+
+	apiMu.Lock()
+	got := append([]string(nil), apiCalls...)
+	apiMu.Unlock()
+	// Must contain pause+resume from speaker ducking and next from track end.
+	joined := strings.Join(got, ",")
+	if !strings.Contains(joined, "POST /v1/player/pause,POST /v1/player/resume") {
+		t.Fatalf("expected duck pause+resume in %v", got)
+	}
+	if got[len(got)-1] != "POST /v1/player/next" {
+		t.Fatalf("last call = %q, want POST /v1/player/next (all: %v)", got[len(got)-1], got)
+	}
+}

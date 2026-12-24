@@ -141,6 +141,19 @@ func setupSpeaker(runCtx context.Context, p *pluginsdk.Plugin, runner Runner) {
 		return nil
 	})
 
+	p.OnEvent(func(ctx context.Context, e pluginsdk.Event) {
+		if e.Kind != pluginsdk.EventState {
+			return
+		}
+		state, _ := e.Data["state"].(string)
+		if state == "" {
+			return
+		}
+		if err := p.Send(ctx, "", WireMessage{Kind: "speaker_state", State: state}); err != nil {
+			p.Log("debug", "send speaker_state: %v", err)
+		}
+	}, pluginsdk.EventState)
+
 	p.OnMessage(func(ctx context.Context, m pluginsdk.Message) {
 		var req WireMessage
 		if err := json.Unmarshal(m.Data, &req); err != nil || req.Kind != "request" {
@@ -247,6 +260,8 @@ func setupServer(runCtx context.Context, p *pluginsdk.Plugin, runner Runner) *se
 				h.setStatus(m.Device, *msg.Status)
 			}
 			h.resolve(msg.ID, msg)
+		case "speaker_state":
+			go h.bridge.OnSpeakerState(runCtx, m.Device, msg.State)
 		}
 	})
 

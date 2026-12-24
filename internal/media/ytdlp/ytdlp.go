@@ -25,8 +25,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -95,11 +97,106 @@ func (s *Source) Open(ctx context.Context, r media.Request) (*media.Track, error
 	}
 	switch {
 	case r.Query == "":
+		if isDirectAudioURL(r.URL) {
+			return s.openDirect(ctx, r)
+		}
 		return s.open(ctx, r, r.URL)
 	case variants.MatchString(r.Query):
 		return s.open(ctx, r, "ytsearch1:"+r.Query)
 	}
 	return s.open(ctx, r, "ytsearch5:"+r.Query, "--max-downloads", "1", "--match-filters", searchFilter)
+}
+
+func isDirectAudioURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "127.0.0.1" || host == "::1" || host == "localhost" {
+		return true
+	}
+	switch strings.ToLower(path.Ext(u.Path)) {
+	case ".wav", ".opus", ".ogg", ".oga", ".flac", ".mp3", ".m4a", ".aac", ".weba":
+		return true
+	}
+	return false
+}
+
+// openDirect feeds a direct or loopback audio URL straight to ffmpeg, skipping
+// yt-dlp startup overhead (~1.5s) for local bridges and direct audio streams.
+func (s *Source) openDirect(ctx context.Context, r media.Request) (*media.Track, error) {
+	pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+
+	dec := exec.CommandContext(pctx, s.ffmpeg(),
+		"-hide_banner", "-nostdin", "-loglevel", "error",
+		"-i", r.URL, "-vn",
+		"-ac", strconv.Itoa(media.Format.Channels), "-ar", strconv.Itoa(media.Format.SampleRateHertz),
+		"-f", "s16le", "pipe:1")
+	decErr := &tail{}
+	dec.Stderr = decErr
+	out, err := dec.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if err := dec.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("start ffmpeg: %w", err)
+	}
+
+	type chunk struct {
+		data []byte
+		err  error
+	}
+	got := make(chan chunk, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		n, err := out.Read(buf)
+		got <- chunk{data: buf[:n], err: err}
+	}()
+
+	timeout := s.StartTimeout
+	if timeout <= 0 {
+		timeout = 25 * time.Second
+	}
+	var first []byte
+	select {
+	case c := <-got:
+		if len(c.data) == 0 && c.err != nil {
+			cancel()
+			_ = dec.Wait()
+			return nil, fmt.Errorf("ffmpeg %s: %s", r, cmpOr(decErr.String(), c.err.Error()))
+		}
+		first = c.data
+	case <-time.After(timeout):
+		cancel()
+		_ = dec.Wait()
+		return nil, fmt.Errorf("ffmpeg %s: no audio in %v", r, timeout)
+	case <-ctx.Done():
+		cancel()
+		_ = dec.Wait()
+		return nil, ctx.Err()
+	}
+
+	title := r.URL
+	if u, err := url.Parse(r.URL); err == nil {
+		if base := path.Base(u.Path); base != "" && base != "/" && base != "." {
+			title = strings.TrimSuffix(base, path.Ext(base))
+		}
+	}
+	t := &track{
+		cancel: cancel,
+		dec:    dec,
+		out:    io.MultiReader(bytes.NewReader(first), out),
+		decErr: decErr,
+	}
+	tr := &media.Track{Title: title, Audio: t}
+	if s.Logger != nil {
+		s.Logger.Info("media: streaming", "request", r.String(), "title", tr.Title, "duration", tr.Duration)
+		t.log = s.Logger
+	}
+	return tr, nil
 }
 
 func (s *Source) open(ctx context.Context, r media.Request, target string, extra ...string) (*media.Track, error) {
@@ -227,7 +324,7 @@ func (s *Source) open(ctx context.Context, r media.Request, target string, extra
 type track struct {
 	cancel        context.CancelFunc
 	dl, dec       *exec.Cmd
-	out           io.ReadCloser
+	out           io.Reader
 	dlErr, decErr *tail
 	log           *slog.Logger
 
@@ -244,7 +341,11 @@ func (t *track) Read(p []byte) (int, error) {
 		// Decoding ended: report a failure if no audio came out at all.
 		t.finish()
 		if t.failed() {
-			return n, fmt.Errorf("media: %s", cmpOr(t.decErr.String(), t.dlErr.String()))
+			dlMsg := ""
+			if t.dlErr != nil {
+				dlMsg = t.dlErr.String()
+			}
+			return n, fmt.Errorf("media: %s", cmpOr(t.decErr.String(), dlMsg))
 		}
 	}
 	return n, err
