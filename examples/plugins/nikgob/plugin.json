@@ -1,0 +1,14 @@
+{
+  "id": "nikgob",
+  "name": "music.nikgob",
+  "version": "1.0.0",
+  "description": "Авторизация агента music.nikgob (nikgobd) на колонке в домашнюю Межсеть: показ 6-значного кода, привязка по тикету приглашения и выпуск API-токена.",
+  "agent": {"command": ["./nikgob-agent"]},
+  "server": {"command": ["./nikgob-server"]},
+  "config": {
+    "nikgobd": "nikgobd",
+    "config_file": "",
+    "data_dir": "",
+    "poll_seconds": 3
+  }
+}
