@@ -66,7 +66,7 @@ type Config struct {
 	SystemInstruction string
 	// Language is the default BCP-47 language, overridable by the device.
 	Language string
-	// ExtraLanguages are other languages users speak, e.g. "he-IL": comma
+	// ExtraLanguages are other languages users speak, e.g. "en-US": comma
 	// separated BCP-47 codes, used as speech recognition hints.
 	ExtraLanguages string
 	// IdleTimeout closes the model session after this period without turns.
@@ -108,7 +108,7 @@ type Config struct {
 	// Empty leaves wake word detection to the devices.
 	WakeURL string
 	// WakeWords is a comma separated list of wake words spotted on the
-	// server, e.g. "антон, אנטון". Changeable in the web panel.
+	// server, e.g. "маруся". Changeable in the web panel.
 	WakeWords string
 	// KWSEnabled turns on the on-device wake word (see models.KWSInfo):
 	// the server serves the kws binary from AgentDir and the model from

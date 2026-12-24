@@ -31,9 +31,9 @@ type Device struct {
 	ID string
 	// Features are the protocol extensions the speaker supports.
 	Features []models.Feature
-	// Location is a place name, e.g. "Ashdod".
+	// Location is a place name, e.g. "London".
 	Location string
-	// TimeZone is an IANA zone, e.g. "Asia/Jerusalem".
+	// TimeZone is an IANA zone, e.g. "UTC".
 	TimeZone string
 	// Language is a BCP-47 code, e.g. "ru-RU".
 	Language string

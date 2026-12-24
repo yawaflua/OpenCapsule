@@ -51,9 +51,9 @@ type Config struct {
 	AutoUpdate bool
 	// Language is a BCP-47 code, e.g. "ru-RU".
 	Language string
-	// Location is where the speaker is, e.g. "Ashdod" (for time/weather).
+	// Location is where the speaker is, e.g. "London" (for time/weather).
 	Location string
-	// TimeZone is the IANA zone of the speaker, e.g. "Asia/Jerusalem".
+	// TimeZone is the IANA zone of the speaker, e.g. "UTC".
 	TimeZone string
 
 	// VAD tunes the end-of-utterance detection.

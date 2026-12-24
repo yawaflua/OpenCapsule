@@ -33,7 +33,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -76,7 +75,7 @@ var (
 	authToken  = flag.String("auth_token", config.Env("MARUSYA_AUTH_TOKEN", ""), "Bearer token devices must present. Empty disables auth.")
 	panelPass  = flag.String("panel_password", config.Env("MARUSYA_PANEL_PASSWORD", ""), "Password of the web panel at /panel/. Empty disables the panel.")
 	wakeURL    = flag.String("wake_url", config.Env("MARUSYA_WAKE_URL", ""), "WebSocket URL of the wake word spotter (deploy/wake), e.g. ws://marusya-wake:2700. Empty leaves the wake word to the speakers.")
-	wakeWords  = flag.String("wake_words", config.Env("MARUSYA_WAKE_WORDS", ""), `Comma separated wake words spotted on the server, e.g. "антон, אנטון". Changeable in the web panel.`)
+	wakeWords  = flag.String("wake_words", config.Env("MARUSYA_WAKE_WORDS", ""), `Comma separated wake words spotted on the server, e.g. "маруся". Changeable in the web panel.`)
 	kwsEnabled = flag.Bool("kws_enabled", config.EnvBool("MARUSYA_KWS_ENABLED", false), "Spot the wake word on the speaker (on-device kws): serve the spotter binary from -agent_dir and the panel-uploaded model, and do not stream idle audio from devices. Changeable in the web panel.")
 	kwsModel   = flag.String("kws_model_file", config.Env("MARUSYA_KWS_MODEL_FILE", "/data/kws/model.bin"), "File holding the panel-uploaded on-device wake word model, served at /v1/kws/model.")
 	haURL      = flag.String("ha_url", config.Env("MARUSYA_HA_URL", ""), "Home Assistant URL, e.g. http://homeassistant.local:8123: enables the home_find and home_control skills.")
@@ -118,13 +117,13 @@ var (
 	googleSearch = flag.Bool("google_search", config.EnvBool("GEMINI_GOOGLE_SEARCH", true), "Ground answers with Google Search.")
 
 	language       = flag.String("language", config.Env("MARUSYA_LANGUAGE", "ru-RU"), "Default speech language (BCP-47).")
-	extraLanguages = flag.String("extra_languages", config.Env("MARUSYA_EXTRA_LANGUAGES", ""), `Other languages users speak, comma separated BCP-47 codes, e.g. "he-IL" (recognition hints).`)
+	extraLanguages = flag.String("extra_languages", config.Env("MARUSYA_EXTRA_LANGUAGES", ""), `Other languages users speak, comma separated BCP-47 codes, e.g. "en-US" (recognition hints).`)
 	promptFile     = flag.String("system_prompt_file", "", "File with a custom system instruction.")
 	idleTimeout    = flag.Duration("idle_timeout", config.EnvDuration("MARUSYA_IDLE_TIMEOUT", 2*time.Minute), "Keep the model session (and conversation context) open this long after the last turn.")
 	cmdTimeout     = flag.Duration("command_timeout", 30*time.Second, "How long a device may take to execute a command.")
 	agentDir       = flag.String("agent_dir", config.Env("MARUSYA_AGENT_DIR", ""), `Directory with agent binaries (marusya-agent-linux-<arch>) served at /v1/agent/<arch>. Empty disables.`)
-	defLocation    = flag.String("default_location", config.Env("MARUSYA_DEFAULT_LOCATION", ""), `Speaker location for devices that do not report one, e.g. "Ашдод".`)
-	defTimeZone    = flag.String("default_timezone", config.Env("MARUSYA_DEFAULT_TIMEZONE", localZone()), "IANA time zone for devices that do not report one. Defaults to this machine's zone.")
+	defLocation    = flag.String("default_location", config.Env("MARUSYA_DEFAULT_LOCATION", ""), `Speaker location for devices that do not report one, e.g. "Москва".`)
+	defTimeZone    = flag.String("default_timezone", config.Env("MARUSYA_DEFAULT_TIMEZONE", "UTC"), `IANA time zone for devices that do not report one, e.g. "UTC".`)
 	vadMode        = flag.String("vad", config.Env("MARUSYA_VAD", "server"), `End-of-speech detection: "server" (the model, robust) or "device" (the speaker's energy endpointer).`)
 	enSkills       = flag.Bool("skills", config.EnvBool("MARUSYA_SKILLS", true), "Enable server-side skills: time_now and weather_forecast (Open-Meteo, no key needed).")
 	healthcheck    = flag.Bool("healthcheck", false, "Probe /healthz of the server at -listen and exit 0 if it is healthy (for container health checks).")
@@ -441,19 +440,6 @@ func ytdlpProxyArgs(px *netproxy.Proxy, args []string) []string {
 		addr = u.String()
 	}
 	return append([]string{"--proxy", addr}, args...)
-}
-
-// localZone returns the IANA name of this machine's time zone, if known.
-func localZone() string {
-	if tz := os.Getenv("TZ"); tz != "" {
-		return strings.TrimPrefix(tz, ":")
-	}
-	if p, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
-		if i := strings.LastIndex(p, "zoneinfo/"); i >= 0 {
-			return p[i+len("zoneinfo/"):]
-		}
-	}
-	return ""
 }
 
 // checkHealth probes the local server's /healthz endpoint.

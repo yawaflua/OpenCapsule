@@ -11,10 +11,11 @@ SDK:
 | Язык | Где | Подключение |
 |---|---|---|
 | Go | [pkg/pluginsdk](../pkg/pluginsdk) | `import "github.com/yawaflua/marusya-gemini/pkg/pluginsdk"` |
+| Rust | [sdk/rust](rust) | `marusya-plugin-sdk = { path = ".../sdk/rust" }` |
 | C++17 | [cpp/marusya_plugin.hpp](cpp/marusya_plugin.hpp) | один заголовок, без зависимостей, `-pthread` |
 | Python 3.8+ | [python/marusya_plugin.py](python/marusya_plugin.py) | положить файл рядом с плагином |
 
-Go и Python SDK умеют всё, что описано ниже. C++ SDK умеет то, что работает на обеих сторонах
+Go, Rust и Python SDK умеют всё, что описано ниже. C++ SDK умеет то, что работает на обеих сторонах
 (функции, события, `host.command`, `plugin.send`, `log`): серверных возможностей из раздела
 [«Только на сервере»](#только-на-сервере-модель-речь-http-инструкции) в нём пока нет.
 
@@ -82,7 +83,7 @@ Go и Python SDK умеют всё, что описано ниже. C++ SDK ум
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"tool.call","params":{"name":"roll_dice","args":{"count":2},
-  "device":{"id":"kitchen","language":"ru-RU","location":"Ashdod","timezone":"Asia/Jerusalem"}}}
+  "device":{"id":"kitchen","language":"ru-RU","location":"London","timezone":"UTC"}}}
 ```
 
 **`event`** (уведомление) — `{"kind":"turn","device":"kitchen","data":{...}}`.
@@ -241,6 +242,8 @@ Go и Python SDK умеют всё, что описано ниже. C++ SDK ум
 ```sh
 # Go
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o my-plugin .
+# Rust (статическая сборка под musl)
+cargo build --release --target aarch64-unknown-linux-musl
 # C++
 aarch64-linux-gnu-g++ -std=c++17 -O2 -pthread -static -I sdk/cpp plugin.cpp -o my-plugin
 ```

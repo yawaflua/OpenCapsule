@@ -168,7 +168,7 @@
           </label>
           <label class="field">
             <span>Часовой пояс</span>
-            <input id="set-timezone" list="timezones" placeholder="Europe/Moscow">
+            <input id="set-timezone" list="timezones" placeholder="UTC">
             <datalist id="timezones"></datalist>
           </label>
           <label class="field">
@@ -178,13 +178,12 @@
               <option value="ru-RU">Русский</option>
               <option value="uk-UA">Українська</option>
               <option value="en-US">English</option>
-              <option value="he-IL">עברית</option>
               <option value="de-DE">Deutsch</option>
             </datalist>
           </label>
           <label class="field">
             <span>Ещё языки</span>
-            <input id="set-extra-languages" list="languages" placeholder="he-IL" autocomplete="off">
+            <input id="set-extra-languages" list="languages" placeholder="en-US" autocomplete="off">
           </label>
           <label class="field tunable">
             <span>Голос</span>
@@ -196,8 +195,8 @@
             <input id="set-model" spellcheck="false">
           </label>
           <label class="field span2" id="wake-field">
-            <span>Ключевые слова <em>— через запятую, можно на иврите: «антон, אנטון»</em></span>
-            <input id="set-wake" spellcheck="false" placeholder="антон" autocomplete="off">
+            <span>Ключевые слова <em>— через запятую, например «маруся»</em></span>
+            <input id="set-wake" spellcheck="false" placeholder="маруся" autocomplete="off">
             <small class="hint" id="wake-hint"></small>
           </label>
           <div class="field span2" id="kws-field">
@@ -517,11 +516,11 @@
       </label>
       <label class="field">
         <span>Город <em>— для погоды и времени</em></span>
-        <input data-f="p-location" maxlength="120" placeholder="Например, Хайфа" autocomplete="off">
+        <input data-f="p-location" maxlength="120" placeholder="Например, Москва" autocomplete="off">
       </label>
       <label class="field">
         <span>Часовой пояс</span>
-        <input data-f="p-timezone" list="timezones" placeholder="Asia/Jerusalem" autocomplete="off">
+        <input data-f="p-timezone" list="timezones" placeholder="UTC" autocomplete="off">
       </label>
       <label class="field">
         <span>Язык речи</span>
@@ -529,7 +528,7 @@
       </label>
       <label class="field span2">
         <span>Ещё языки <em>— через запятую</em></span>
-        <input data-f="p-extra" list="languages" placeholder="he-IL, en-US" autocomplete="off">
+        <input data-f="p-extra" list="languages" placeholder="en-US, de-DE" autocomplete="off">
       </label>
       <label class="field span2">
         <span>Токен колонки <em>— MARUSYA_AUTH_TOKEN на этой колонке; с ним она может подключиться только под своим ID</em></span>

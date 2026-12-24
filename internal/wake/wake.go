@@ -18,10 +18,10 @@
 //
 // Protocol, over WebSocket:
 //
-//   - client → spotter, text: {"keywords": ["антон", "אנטון"], "sample_rate": 16000}
+//   - client → spotter, text: {"keywords": ["маруся"], "sample_rate": 16000}
 //     first, and again whenever the keywords change;
 //   - client → spotter, binary: 16-bit little-endian mono PCM;
-//   - spotter → client, text: {"keyword": "антон", "engine": "vosk"} on a
+//   - spotter → client, text: {"keyword": "маруся", "engine": "vosk"} on a
 //     detection, or {"ready": true, "engines": {...}, "unsupported": [...]}
 //     after each configuration.
 package wake
