@@ -92,6 +92,7 @@ docker compose up -d --build    # PostgreSQL и контейнер с сайто
 | [ytmusic](../examples/plugins/ytmusic) | сервер, Python | музыка с YouTube Music, `media.play_url`, страница с поиском |
 | [ollama](../examples/plugins/ollama) | сервер, Python | своя модель (провайдер): история, стриминг, вызовы функций |
 | [piper](../examples/plugins/piper) | сервер, Python | офлайн-синтез речи |
+| [tinyasr](../examples/plugins/tinyasr) | сервер, Rust | офлайн-распознавание речи (TinyASR вместо Whisper) |
 
 ```sh
 # Самый простой: «подбрось монетку» на Python

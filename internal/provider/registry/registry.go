@@ -164,33 +164,33 @@ func (s *Spec) validate(others []Spec) error {
 			return errors.New("stt_provider и tts_provider задаются вместе")
 		}
 		for _, id := range []string{s.STTProvider, s.TTSProvider} {
-			i := slices.IndexFunc(others, func(o Spec) bool { return o.ID == id })
-			if i < 0 || id == s.ID {
-				return fmt.Errorf("нет провайдера %q для речи", id)
-			}
-			if k := others[i].Kind; k == KindAnthropic {
-				return errors.New("речь умеют распознавать только провайдеры Gemini и OpenAI")
+			if err := s.validateSpeechRef(id, others, false); err != nil {
+				return err
 			}
 		}
 		s.Speech = ""
 		return nil
 	}
+	return s.validateSpeechRef(s.Speech, others, true)
+}
+
+func (s *Spec) validateSpeechRef(ref string, others []Spec, allowEmpty bool) error {
 	switch {
-	case s.Speech == "":
-	case strings.HasPrefix(s.Speech, SpeechPlugin):
-		if !strings.Contains(strings.TrimPrefix(s.Speech, SpeechPlugin), "/") {
+	case ref == "" && allowEmpty:
+	case strings.HasPrefix(ref, SpeechPlugin):
+		if !strings.Contains(strings.TrimPrefix(ref, SpeechPlugin), "/") {
 			return errors.New("речь из плагина пишется как «plugin:плагин/движок»")
 		}
-	case s.Speech == SpeechSelf:
+	case ref == SpeechSelf:
 		if s.Kind != KindOpenAI {
 			return errors.New("свои аудио-эндпоинты бывают только у OpenAI-совместимого провайдера")
 		}
 	default:
-		i := slices.IndexFunc(others, func(o Spec) bool { return o.ID == s.Speech })
-		if i < 0 || s.Speech == s.ID {
-			return fmt.Errorf("нет провайдера %q для распознавания и синтеза речи", s.Speech)
+		i := slices.IndexFunc(others, func(o Spec) bool { return o.ID == ref })
+		if i < 0 || ref == s.ID {
+			return fmt.Errorf("нет провайдера %q для речи", ref)
 		}
-		if k := others[i].Kind; k == KindAnthropic {
+		if k := others[i].Kind; k == KindAnthropic || k == KindPlugin {
 			return errors.New("речь умеют распознавать только провайдеры Gemini и OpenAI")
 		}
 	}
@@ -321,7 +321,7 @@ func (r *Registry) Put(ctx context.Context, s Spec) (active bool, err error) {
 		specs = append(specs, s)
 	}
 	// Providers using this one for speech are rebuilt too.
-	affected := r.active == s.ID || r.speechOf(specs, r.active) == s.ID
+	affected := r.active == s.ID || r.usesSpeech(specs, r.active, s.ID)
 	var p provider.Provider
 	if affected {
 		if p, err = r.build(ctx, r.find(specs, r.active), specs); err != nil {
@@ -351,7 +351,7 @@ func (r *Registry) Delete(id string) error {
 		return fmt.Errorf("нет провайдера %q", id)
 	}
 	for _, o := range r.specs {
-		if o.Speech == id {
+		if o.Speech == id || o.STTProvider == id || o.TTSProvider == id {
 			return fmt.Errorf("провайдер %q распознаёт речь для «%s»", id, o.Name)
 		}
 	}
@@ -412,7 +412,10 @@ func (r *Registry) find(specs []Spec, id string) Spec {
 	return Spec{}
 }
 
-func (r *Registry) speechOf(specs []Spec, id string) string { return r.find(specs, id).Speech }
+func (r *Registry) usesSpeech(specs []Spec, activeID, depID string) bool {
+	s := r.find(specs, activeID)
+	return s.Speech == depID || s.STTProvider == depID || s.TTSProvider == depID
+}
 
 // save writes the providers atomically and readable by the owner only:
 // the file holds API keys.

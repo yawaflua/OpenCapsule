@@ -139,11 +139,11 @@ type voiced interface {
 // Every provider gets its own instance, so their voices are independent.
 func (o BuildOptions) speech(ctx context.Context, s Spec, all []Spec) (speech.Recognizer, speech.Synthesizer, error) {
 	if s.STTProvider != "" || s.TTSProvider != "" {
-		rec, err := o.speechOne(ctx, s.STTProvider, all)
+		rec, err := o.speechOne(ctx, s, s.STTProvider, all)
 		if err != nil {
 			return nil, nil, fmt.Errorf("распознавание речи: %w", err)
 		}
-		syn, err := o.speechOne(ctx, s.TTSProvider, all)
+		syn, err := o.speechOne(ctx, s, s.TTSProvider, all)
 		if err != nil {
 			return nil, nil, fmt.Errorf("синтез речи: %w", err)
 		}
@@ -207,7 +207,19 @@ func (o BuildOptions) speech(ctx context.Context, s Spec, all []Spec) (speech.Re
 	return sp, sp, nil
 }
 
-func (o BuildOptions) speechOne(ctx context.Context, id string, all []Spec) (voiced, error) {
+func (o BuildOptions) speechOne(ctx context.Context, owner Spec, id string, all []Spec) (voiced, error) {
+	switch {
+	case strings.HasPrefix(id, SpeechPlugin):
+		if o.Plugins == nil {
+			return nil, errors.New("плагины выключены: задайте MARUSYA_PLUGINS_DIR")
+		}
+		return o.Plugins.Speech(strings.TrimPrefix(id, SpeechPlugin), nil, nil)
+	case id == SpeechSelf:
+		if owner.Kind != KindOpenAI {
+			return nil, errors.New("свои аудио-эндпоинты бывают только у OpenAI-совместимого провайдера")
+		}
+		return o.openai(owner), nil
+	}
 	var from Spec
 	for _, a := range all {
 		if a.ID == id {

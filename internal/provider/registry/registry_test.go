@@ -22,8 +22,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yawaflua/marusya-gemini/internal/models"
 	"github.com/yawaflua/marusya-gemini/internal/provider"
 	"github.com/yawaflua/marusya-gemini/internal/provider/echo"
+	"github.com/yawaflua/marusya-gemini/internal/speech"
 )
 
 // named is a provider that records the spec it was built from.
@@ -163,5 +165,88 @@ func TestSwitchTunable(t *testing.T) {
 	}
 	if sw.Tuning() != (provider.Tuning{}) {
 		t.Fatal("tuning of an untunable provider")
+	}
+}
+
+type fakePluginSpeech struct {
+	id    string
+	voice string
+}
+
+func (f *fakePluginSpeech) Transcribe(context.Context, []byte, models.AudioFormat, string) (string, error) {
+	return f.id, nil
+}
+func (f *fakePluginSpeech) Format() models.AudioFormat { return models.DefaultOutputFormat }
+func (f *fakePluginSpeech) Synthesize(context.Context, string, string) ([]byte, error) {
+	return []byte(f.id + ":" + f.voice), nil
+}
+func (f *fakePluginSpeech) SetVoice(v string) { f.voice = v }
+
+type fakePluginBackends struct {
+	requested []string
+	engines   map[string]*fakePluginSpeech
+}
+
+func (b *fakePluginBackends) Provider(string, speech.Recognizer, speech.Synthesizer) (provider.Provider, error) {
+	return echo.Provider{}, nil
+}
+
+func (b *fakePluginBackends) Speech(id string, _ speech.Recognizer, _ speech.Synthesizer) (PluginSpeech, error) {
+	b.requested = append(b.requested, id)
+	sp := &fakePluginSpeech{id: id}
+	if b.engines == nil {
+		b.engines = map[string]*fakePluginSpeech{}
+	}
+	b.engines[id] = sp
+	return sp, nil
+}
+
+func TestSplitPluginSpeech(t *testing.T) {
+	ctx := context.Background()
+	r, _ := Open("", echo.Provider{}, fakeBuild, nil)
+	r.Put(ctx, Spec{ID: "oa", Name: "OpenAI", Kind: KindOpenAIRealtime})
+
+	// Invalid plugin ref in STTProvider is rejected.
+	if _, err := r.Put(ctx, Spec{
+		ID: "c", Name: "Claude", Kind: KindAnthropic,
+		STTProvider: "plugin:tinyasr", TTSProvider: "oa",
+	}); err == nil {
+		t.Fatal("malformed plugin ref in STTProvider accepted")
+	}
+
+	// Mixing a plugin STT engine with a plugin TTS engine is valid.
+	if _, err := r.Put(ctx, Spec{
+		ID: "c", Name: "Claude", Kind: KindAnthropic,
+		STTProvider: "plugin:tinyasr/tinyasr", TTSProvider: "plugin:piper/piper",
+	}); err != nil {
+		t.Fatalf("split plugin STT/TTS rejected: %v", err)
+	}
+
+	// Mixing plugin STT with an OpenAI TTS provider protects the OpenAI provider from deletion.
+	if _, err := r.Put(ctx, Spec{
+		ID: "c", Name: "Claude", Kind: KindAnthropic,
+		STTProvider: "plugin:tinyasr/tinyasr", TTSProvider: "oa",
+	}); err != nil {
+		t.Fatalf("split plugin STT + OpenAI TTS rejected: %v", err)
+	}
+	if err := r.Delete("oa"); err == nil || !strings.Contains(err.Error(), "Claude") {
+		t.Fatalf("deleting TTSProvider in use: %v", err)
+	}
+
+	// BuildOptions.speech resolves separate plugin engines and applies Voice to TTS.
+	pb := &fakePluginBackends{}
+	o := BuildOptions{Plugins: pb}
+	rec, syn, err := o.speech(ctx, Spec{
+		ID: "c", Name: "Claude", Kind: KindAnthropic, Voice: "irina",
+		STTProvider: "plugin:tinyasr/tinyasr", TTSProvider: "plugin:piper/piper",
+	}, nil)
+	if err != nil {
+		t.Fatalf("speech() error: %v", err)
+	}
+	if got, _ := rec.Transcribe(ctx, nil, models.DeviceInputFormat, "ru-RU"); got != "tinyasr/tinyasr" {
+		t.Fatalf("STT engine = %q, want tinyasr/tinyasr", got)
+	}
+	if got, _ := syn.Synthesize(ctx, "привет", "ru-RU"); string(got) != "piper/piper:irina" {
+		t.Fatalf("TTS engine = %q, want piper/piper:irina", got)
 	}
 }

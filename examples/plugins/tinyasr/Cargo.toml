@@ -1,0 +1,16 @@
+[package]
+name = "marusya-tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Offline speech recognition (STT) server plugin for OpenCapsule powered by Telegram TinyASR"
+
+[[bin]]
+name = "tinyasr"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+marusya-plugin-sdk = { path = "../../../sdk/rust" }
+serde_json = "1"
+tinyasr = "0.1"
