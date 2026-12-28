@@ -1325,6 +1325,7 @@ function updateProviderForm() {
   if (isPlugin) $("#prov-model").setAttribute("list", "prov-plugin-models");
   else $("#prov-model").removeAttribute("list");
   $("#prov-speech-field").hidden = !k.pipeline;
+  $("#prov-fallback-tts-field").hidden = !k.pipeline;
   const cur = $("#prov-speech").value;
   const opts = [el("option", { value: "", text: "Gemini сервера (GEMINI_API_KEY)" })];
   if (k.kind === "openai") opts.push(el("option", { value: "self", text: "Этот же API (/audio/transcriptions и /audio/speech)" }));
@@ -1338,6 +1339,19 @@ function updateProviderForm() {
   }
   $("#prov-speech").replaceChildren(...opts);
   $("#prov-speech").value = [...$("#prov-speech").options].some((o) => o.value === cur) ? cur : "";
+
+  const curFb = $("#prov-fallback-tts").value;
+  const fbOpts = [el("option", { value: "", text: "Как на сервере (MARUSYA_FALLBACK_TTS) / не задан" })];
+  for (const sp of state.providers.plugin_speech || []) {
+    if (!sp.synthesize) continue;
+    fbOpts.push(el("option", { value: "plugin:" + sp.id, text: `Плагин «${sp.label || sp.id}» (офлайн / локальный)` }));
+  }
+  for (const v of state.providers.providers) {
+    if (v.read_only || v.id === state.editing || !["gemini", "openai", "openai-realtime"].includes(v.kind)) continue;
+    fbOpts.push(el("option", { value: v.id, text: `Ключ провайдера «${v.name}»` }));
+  }
+  $("#prov-fallback-tts").replaceChildren(...fbOpts);
+  $("#prov-fallback-tts").value = [...$("#prov-fallback-tts").options].some((o) => o.value === curFb) ? curFb : "";
 }
 
 function editProvider(v) {
@@ -1355,6 +1369,7 @@ function editProvider(v) {
   $("#prov-voice").value = v ? v.voice || "" : "";
   updateProviderForm();
   $("#prov-speech").value = v ? v.speech || "" : "";
+  $("#prov-fallback-tts").value = v ? v.fallback_tts || "" : "";
   $("#prov-error").hidden = true;
   $("#prov-form").hidden = false;
   $("#prov-name").focus();
@@ -1377,6 +1392,7 @@ $("#prov-form").addEventListener("submit", async (e) => {
     model: $("#prov-model").value,
     voice: $("#prov-voice").value,
     speech: $("#prov-speech-field").hidden ? "" : $("#prov-speech").value,
+    fallback_tts: $("#prov-fallback-tts-field").hidden ? "" : $("#prov-fallback-tts").value,
   };
   const btn = $("button[type=submit]", e.target);
   btn.disabled = true;

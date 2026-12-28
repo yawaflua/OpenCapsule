@@ -74,7 +74,11 @@ type BuildOptions struct {
 	ClaudeEffort string
 	// Plugins provide KindPlugin and plugin speech; nil disables them.
 	Plugins PluginBackends
-	Logger  *slog.Logger
+	// FallbackTTS is the server-wide backup TTS ("plugin:<plugin>/<engine>"
+	// or a provider ID) used when a pipeline provider's primary TTS fails
+	// and Spec.FallbackTTS is empty.
+	FallbackTTS string
+	Logger      *slog.Logger
 }
 
 // NewBuilder returns a [Builder] for every [Kind].
@@ -138,76 +142,99 @@ type voiced interface {
 // speech returns speech recognition and synthesis for the pipeline spec s.
 // Every provider gets its own instance, so their voices are independent.
 func (o BuildOptions) speech(ctx context.Context, s Spec, all []Spec) (speech.Recognizer, speech.Synthesizer, error) {
+	var rec speech.Recognizer
+	var syn speech.Synthesizer
+	primaryTTSRef := s.Speech
+
 	if s.STTProvider != "" || s.TTSProvider != "" {
-		rec, err := o.speechOne(ctx, s, s.STTProvider, all)
+		r, err := o.speechOne(ctx, s.STTProvider, s, all)
 		if err != nil {
 			return nil, nil, fmt.Errorf("распознавание речи: %w", err)
 		}
-		syn, err := o.speechOne(ctx, s, s.TTSProvider, all)
+		t, err := o.speechOne(ctx, s.TTSProvider, s, all)
 		if err != nil {
 			return nil, nil, fmt.Errorf("синтез речи: %w", err)
 		}
 		if s.Voice != "" {
-			syn.SetVoice(s.Voice)
+			t.SetVoice(s.Voice)
 		}
-		return rec, syn, nil
-	}
-	var sp voiced
-	switch src := s.Speech; {
-	case strings.HasPrefix(src, SpeechPlugin):
-		if o.Plugins == nil {
-			return nil, nil, errors.New("плагины выключены: задайте MARUSYA_PLUGINS_DIR")
-		}
-		// What the engine cannot do falls back to the server's Gemini.
-		var rec speech.Recognizer
-		var syn speech.Synthesizer
-		if g, err := o.gemini(ctx, o.GeminiAPIKey, ""); err == nil {
-			rec, syn = g, g
-		}
-		ps, err := o.Plugins.Speech(strings.TrimPrefix(src, SpeechPlugin), rec, syn)
-		if err != nil {
-			return nil, nil, err
-		}
-		sp = ps
-	case src == "":
-		g, err := o.gemini(ctx, o.GeminiAPIKey, "")
-		if err != nil {
-			return nil, nil, fmt.Errorf("речь по умолчанию (Gemini): %w", err)
-		}
-		sp = g
-	case src == SpeechSelf:
-		sp = o.openai(s)
-	default:
-		var from Spec
-		for _, a := range all {
-			if a.ID == src {
-				from = a
+		rec, syn = r, t
+		primaryTTSRef = s.TTSProvider
+	} else {
+		var sp voiced
+		switch src := s.Speech; {
+		case strings.HasPrefix(src, SpeechPlugin):
+			if o.Plugins == nil {
+				return nil, nil, errors.New("плагины выключены: задайте MARUSYA_PLUGINS_DIR")
 			}
-		}
-		switch from.Kind {
-		case KindGemini:
-			g, err := o.gemini(ctx, from.APIKey, from.BaseURL)
+			// What the engine cannot do falls back to the server's Gemini.
+			var grec speech.Recognizer
+			var gsyn speech.Synthesizer
+			if g, err := o.gemini(ctx, o.GeminiAPIKey, ""); err == nil {
+				grec, gsyn = g, g
+			}
+			ps, err := o.Plugins.Speech(strings.TrimPrefix(src, SpeechPlugin), grec, gsyn)
 			if err != nil {
 				return nil, nil, err
 			}
+			sp = ps
+		case src == "":
+			g, err := o.gemini(ctx, o.GeminiAPIKey, "")
+			if err != nil {
+				return nil, nil, fmt.Errorf("речь по умолчанию (Gemini): %w", err)
+			}
 			sp = g
-		case KindOpenAI, KindOpenAIRealtime:
-			from.BaseURL = httpURL(from.BaseURL)
-			sp = o.openai(from)
+		case src == SpeechSelf:
+			sp = o.openai(s)
 		default:
-			return nil, nil, fmt.Errorf("провайдер %q не умеет распознавать речь", src)
+			var from Spec
+			for _, a := range all {
+				if a.ID == src {
+					from = a
+				}
+			}
+			switch from.Kind {
+			case KindGemini:
+				g, err := o.gemini(ctx, from.APIKey, from.BaseURL)
+				if err != nil {
+					return nil, nil, err
+				}
+				sp = g
+			case KindOpenAI, KindOpenAIRealtime:
+				from.BaseURL = httpURL(from.BaseURL)
+				sp = o.openai(from)
+			default:
+				return nil, nil, fmt.Errorf("провайдер %q не умеет распознавать речь", src)
+			}
+		}
+		if sp == nil {
+			return nil, nil, errors.New("нет распознавания речи")
+		}
+		if s.Voice != "" {
+			sp.SetVoice(s.Voice)
+		}
+		rec, syn = sp, sp
+	}
+
+	fbRef := s.FallbackTTS
+	if fbRef == "" {
+		fbRef = o.FallbackTTS
+	}
+	if fbRef != "" && fbRef != primaryTTSRef {
+		fb, err := o.speechOne(ctx, fbRef, s, all)
+		if err != nil {
+			if s.FallbackTTS != "" {
+				return nil, nil, fmt.Errorf("запасной синтез речи: %w", err)
+			}
+			o.Logger.Warn("server fallback TTS unavailable", "fallback_tts", fbRef, "err", err)
+		} else {
+			syn = speech.NewFallback(syn, fb, o.Logger)
 		}
 	}
-	if sp == nil {
-		return nil, nil, errors.New("нет распознавания речи")
-	}
-	if s.Voice != "" {
-		sp.SetVoice(s.Voice)
-	}
-	return sp, sp, nil
+	return rec, syn, nil
 }
 
-func (o BuildOptions) speechOne(ctx context.Context, owner Spec, id string, all []Spec) (voiced, error) {
+func (o BuildOptions) speechOne(ctx context.Context, id string, self Spec, all []Spec) (voiced, error) {
 	switch {
 	case strings.HasPrefix(id, SpeechPlugin):
 		if o.Plugins == nil {
@@ -215,10 +242,10 @@ func (o BuildOptions) speechOne(ctx context.Context, owner Spec, id string, all 
 		}
 		return o.Plugins.Speech(strings.TrimPrefix(id, SpeechPlugin), nil, nil)
 	case id == SpeechSelf:
-		if owner.Kind != KindOpenAI {
+		if self.Kind != KindOpenAI {
 			return nil, errors.New("свои аудио-эндпоинты бывают только у OpenAI-совместимого провайдера")
 		}
-		return o.openai(owner), nil
+		return o.openai(self), nil
 	}
 	var from Spec
 	for _, a := range all {

@@ -92,6 +92,10 @@ type Spec struct {
 	// Gemini or OpenAI provider whose key is used, and SpeechPlugin +
 	// "<plugin>/<engine>" a speech engine of a server plugin.
 	Speech string `json:"speech,omitempty"`
+	// FallbackTTS names a backup synthesizer (a speech provider ID or
+	// SpeechPlugin + "<plugin>/<engine>") used when the primary TTS fails.
+	// Empty uses the server default (-fallback_tts / MARUSYA_FALLBACK_TTS).
+	FallbackTTS string `json:"fallback_tts,omitempty"`
 	// FastPath handles short speaker commands without calling the text
 	// model. Off by default.
 	FastPath bool `json:"fast_path,omitempty"`
@@ -131,12 +135,13 @@ func (s *Spec) validate(others []Spec) error {
 	s.STTProvider = strings.TrimSpace(s.STTProvider)
 	s.TTSProvider = strings.TrimSpace(s.TTSProvider)
 	s.Speech = strings.TrimSpace(s.Speech)
+	s.FallbackTTS = strings.TrimSpace(s.FallbackTTS)
 	switch {
 	case s.ID == DefaultID || !idRE.MatchString(s.ID):
 		return fmt.Errorf("недопустимый идентификатор %q: нужны латинские буквы, цифры, - и _", s.ID)
 	case s.Name == "" || len(s.Name) > maxName:
 		return errors.New("нужно название до 64 символов")
-	case len(s.BaseURL) > maxURL || len(s.APIKey) > maxKey || len(s.Model) > 128 || len(s.Voice) > 64 || len(s.STTModel) > 128 || len(s.TTSModel) > 128:
+	case len(s.BaseURL) > maxURL || len(s.APIKey) > maxKey || len(s.Model) > 128 || len(s.Voice) > 64 || len(s.STTModel) > 128 || len(s.TTSModel) > 128 || len(s.FallbackTTS) > 128:
 		return errors.New("слишком длинное значение")
 	case strings.ContainsAny(s.Model+s.Voice+s.STTModel+s.TTSModel, " \t\n"):
 		return errors.New("модель и голос пишутся без пробелов")
@@ -157,31 +162,42 @@ func (s *Spec) validate(others []Spec) error {
 	if !info.Pipeline {
 		s.Speech = ""
 		s.STTProvider, s.TTSProvider = "", ""
+		s.FallbackTTS = ""
 		return nil
+	}
+	if err := s.validateFallbackTTS(others); err != nil {
+		return err
 	}
 	if s.STTProvider != "" || s.TTSProvider != "" {
 		if s.STTProvider == "" || s.TTSProvider == "" {
 			return errors.New("stt_provider и tts_provider задаются вместе")
 		}
 		for _, id := range []string{s.STTProvider, s.TTSProvider} {
-			if err := s.validateSpeechRef(id, others, false); err != nil {
+			if err := s.validateSpeechRef(id, others, false, true); err != nil {
 				return err
 			}
 		}
 		s.Speech = ""
 		return nil
 	}
-	return s.validateSpeechRef(s.Speech, others, true)
+	return s.validateSpeechRef(s.Speech, others, true, true)
 }
 
-func (s *Spec) validateSpeechRef(ref string, others []Spec, allowEmpty bool) error {
+func (s *Spec) validateFallbackTTS(others []Spec) error {
+	if s.FallbackTTS == "" {
+		return nil
+	}
+	return s.validateSpeechRef(s.FallbackTTS, others, false, false)
+}
+
+func (s *Spec) validateSpeechRef(ref string, others []Spec, allowEmpty, allowSelf bool) error {
 	switch {
 	case ref == "" && allowEmpty:
 	case strings.HasPrefix(ref, SpeechPlugin):
 		if !strings.Contains(strings.TrimPrefix(ref, SpeechPlugin), "/") {
 			return errors.New("речь из плагина пишется как «plugin:плагин/движок»")
 		}
-	case ref == SpeechSelf:
+	case allowSelf && ref == SpeechSelf:
 		if s.Kind != KindOpenAI {
 			return errors.New("свои аудио-эндпоинты бывают только у OpenAI-совместимого провайдера")
 		}
@@ -321,10 +337,11 @@ func (r *Registry) Put(ctx context.Context, s Spec) (active bool, err error) {
 		specs = append(specs, s)
 	}
 	// Providers using this one for speech are rebuilt too.
-	affected := r.active == s.ID || r.usesSpeech(specs, r.active, s.ID)
+	activeSpec := r.find(specs, r.active)
+	affected := r.active == s.ID || activeSpec.Speech == s.ID || activeSpec.STTProvider == s.ID || activeSpec.TTSProvider == s.ID || activeSpec.FallbackTTS == s.ID
 	var p provider.Provider
 	if affected {
-		if p, err = r.build(ctx, r.find(specs, r.active), specs); err != nil {
+		if p, err = r.build(ctx, activeSpec, specs); err != nil {
 			return false, fmt.Errorf("провайдер используется, но не запускается: %w", err)
 		}
 	}
@@ -351,8 +368,8 @@ func (r *Registry) Delete(id string) error {
 		return fmt.Errorf("нет провайдера %q", id)
 	}
 	for _, o := range r.specs {
-		if o.Speech == id || o.STTProvider == id || o.TTSProvider == id {
-			return fmt.Errorf("провайдер %q распознаёт речь для «%s»", id, o.Name)
+		if o.Speech == id || o.STTProvider == id || o.TTSProvider == id || o.FallbackTTS == id {
+			return fmt.Errorf("провайдер %q используется для речи в «%s»", id, o.Name)
 		}
 	}
 	specs := slices.Delete(slices.Clone(r.specs), i, i+1)
@@ -410,11 +427,6 @@ func (r *Registry) find(specs []Spec, id string) Spec {
 		return specs[i]
 	}
 	return Spec{}
-}
-
-func (r *Registry) usesSpeech(specs []Spec, activeID, depID string) bool {
-	s := r.find(specs, activeID)
-	return s.Speech == depID || s.STTProvider == depID || s.TTSProvider == depID
 }
 
 // save writes the providers atomically and readable by the owner only:

@@ -169,15 +169,31 @@ func TestSwitchTunable(t *testing.T) {
 }
 
 type fakePluginSpeech struct {
-	id    string
-	voice string
+	id     string
+	voice  string
+	format models.AudioFormat
+	pcm    []byte
+	err    error
+	calls  int
 }
 
 func (f *fakePluginSpeech) Transcribe(context.Context, []byte, models.AudioFormat, string) (string, error) {
 	return f.id, nil
 }
-func (f *fakePluginSpeech) Format() models.AudioFormat { return models.DefaultOutputFormat }
+func (f *fakePluginSpeech) Format() models.AudioFormat {
+	if f.format.SampleRateHertz == 0 {
+		return models.DefaultOutputFormat
+	}
+	return f.format
+}
 func (f *fakePluginSpeech) Synthesize(context.Context, string, string) ([]byte, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.pcm != nil {
+		return f.pcm, nil
+	}
 	return []byte(f.id + ":" + f.voice), nil
 }
 func (f *fakePluginSpeech) SetVoice(v string) { f.voice = v }
@@ -193,6 +209,11 @@ func (b *fakePluginBackends) Provider(string, speech.Recognizer, speech.Synthesi
 
 func (b *fakePluginBackends) Speech(id string, _ speech.Recognizer, _ speech.Synthesizer) (PluginSpeech, error) {
 	b.requested = append(b.requested, id)
+	if b.engines != nil {
+		if sp, ok := b.engines[id]; ok {
+			return sp, nil
+		}
+	}
 	sp := &fakePluginSpeech{id: id}
 	if b.engines == nil {
 		b.engines = map[string]*fakePluginSpeech{}
@@ -248,5 +269,50 @@ func TestSplitPluginSpeech(t *testing.T) {
 	}
 	if got, _ := syn.Synthesize(ctx, "привет", "ru-RU"); string(got) != "piper/piper:irina" {
 		t.Fatalf("TTS engine = %q, want piper/piper:irina", got)
+	}
+}
+
+func TestFallbackTTSValidationAndBuild(t *testing.T) {
+	ctx := context.Background()
+	r, _ := Open("", echo.Provider{}, fakeBuild, nil)
+	if _, err := r.Put(ctx, Spec{ID: "c", Name: "Claude", Kind: KindAnthropic, FallbackTTS: "plugin:bad"}); err == nil {
+		t.Fatal("invalid plugin fallback_tts accepted")
+	}
+	if _, err := r.Put(ctx, Spec{ID: "c", Name: "Claude", Kind: KindAnthropic, FallbackTTS: "missing"}); err == nil {
+		t.Fatal("unknown provider fallback_tts accepted")
+	}
+	r.Put(ctx, Spec{ID: "oa", Name: "OpenAI", Kind: KindOpenAI})
+	if _, err := r.Put(ctx, Spec{ID: "c", Name: "Claude", Kind: KindAnthropic, Speech: "plugin:sanotts/sanotts", FallbackTTS: "oa"}); err != nil {
+		t.Fatalf("valid fallback_tts rejected: %v", err)
+	}
+	if err := r.Delete("oa"); err == nil || !strings.Contains(err.Error(), "Claude") {
+		t.Fatalf("deleting fallback_tts provider in use: %v", err)
+	}
+
+	pri := &fakePluginSpeech{id: "primary/tts", format: models.DefaultOutputFormat, err: errors.New("primary down")}
+	fb := &fakePluginSpeech{id: "sanotts/sanotts", format: models.DefaultOutputFormat, pcm: []byte{7, 8, 9, 10}}
+	bo := BuildOptions{
+		Plugins: &fakePluginBackends{engines: map[string]*fakePluginSpeech{
+			"primary/tts":     pri,
+			"sanotts/sanotts": fb,
+		}},
+		FallbackTTS: "plugin:sanotts/sanotts",
+	}
+	_, syn, err := bo.speech(ctx, Spec{
+		ID:          "chat",
+		Name:        "Chat",
+		Kind:        KindOpenAI,
+		STTProvider: "plugin:primary/tts",
+		TTSProvider: "plugin:primary/tts",
+	}, nil)
+	if err != nil {
+		t.Fatalf("bo.speech: %v", err)
+	}
+	got, err := syn.Synthesize(ctx, "привет", "ru-RU")
+	if err != nil {
+		t.Fatalf("Synthesize with fallback: %v", err)
+	}
+	if pri.calls != 1 || fb.calls != 1 || len(got) != 4 {
+		t.Fatalf("pri=%d fb=%d got=%v", pri.calls, fb.calls, got)
 	}
 }

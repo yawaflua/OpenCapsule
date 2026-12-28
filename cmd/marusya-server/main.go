@@ -118,6 +118,7 @@ var (
 	sttModel     = flag.String("stt_model", config.Env("MARUSYA_STT_MODEL", geminispeech.DefaultSTTModel), "Gemini model that transcribes speech for -provider claude.")
 	ttsModel     = flag.String("tts_model", config.Env("MARUSYA_TTS_MODEL", geminispeech.DefaultTTSModel), "Gemini TTS model that speaks replies for -provider claude.")
 	askTTS       = flag.String("ask_tts", config.Env("MARUSYA_ASK_TTS", "live"), `How announcements (/v1/ask) are spoken: "live" (a Live API model reads the text, Live quota) or "tts" (the -tts_model, small daily quota on the free tier).`)
+	fallbackTTS  = flag.String("fallback_tts", config.Env("MARUSYA_FALLBACK_TTS", ""), `Backup TTS used when primary speech synthesis fails (and for offline /v1/ask announcements without Gemini), e.g. "plugin:sanotts/sanotts" or a provider ID.`)
 	googleSearch = flag.Bool("google_search", config.EnvBool("GEMINI_GOOGLE_SEARCH", true), "Ground answers with Google Search.")
 
 	language       = flag.String("language", config.Env("MARUSYA_LANGUAGE", "ru-RU"), "Default speech language (BCP-47).")
@@ -178,13 +179,27 @@ func run() error {
 		websocket.DefaultDialer.NetDialContext = gpx.DialContext
 	}
 
+	// Plugins may implement model providers and speech; the server hands
+	// its plugin manager over once it creates it.
+	backends := &plugin.Backends{Logger: log}
+	var fallbackSyn speech.Synthesizer
+	if fb := strings.TrimSpace(*fallbackTTS); strings.HasPrefix(fb, registry.SpeechPlugin) && *pluginsDir != "" {
+		if ps, err := backends.Speech(strings.TrimPrefix(fb, registry.SpeechPlugin), nil, nil); err != nil {
+			log.Warn("invalid -fallback_tts", "fallback_tts", fb, "err", err)
+		} else {
+			fallbackSyn = ps
+			log.Info("fallback TTS configured", "fallback_tts", fb)
+		}
+	}
+
 	sp := newSpeech(ctx, gpx, log)
-	p, err := newProvider(ctx, sp, gpx, px, log)
+	p, err := newProvider(ctx, sp, fallbackSyn, gpx, px, log)
 	if err != nil {
 		return err
 	}
 	bo := registry.BuildOptions{
-		GeminiAPIKey: *apiKey, GoogleSearch: *googleSearch, ClaudeEffort: *claudeEffort, Logger: log,
+		GeminiAPIKey: *apiKey, GoogleSearch: *googleSearch, ClaudeEffort: *claudeEffort,
+		FallbackTTS: strings.TrimSpace(*fallbackTTS), Logger: log,
 	}
 	if px != nil {
 		bo.HTTPClient = px.Client(0)
@@ -192,9 +207,6 @@ func run() error {
 	if gpx != nil {
 		bo.GeminiTransport = gpx.Transport()
 	}
-	// Plugins may implement model providers and speech; the server hands
-	// its plugin manager over once it creates it.
-	backends := &plugin.Backends{Logger: log}
 	if *pluginsDir != "" {
 		bo.Plugins = pluginBackends{backends}
 	}
@@ -309,6 +321,9 @@ func run() error {
 			os.Exit(2)
 		}
 	}
+	if fallbackSyn != nil {
+		cfg.Synthesizer = speech.NewFallback(cfg.Synthesizer, fallbackSyn, log)
+	}
 	if *mediaOn {
 		src := &ytdlp.Source{Args: ytdlpProxyArgs(px, strings.Fields(*ytdlpArgs)), Logger: log}
 		if err := src.Available(); err != nil {
@@ -388,7 +403,7 @@ func newSpeech(ctx context.Context, gpx *netproxy.Proxy, log *slog.Logger) *gemi
 	return sp
 }
 
-func newProvider(ctx context.Context, sp *geminispeech.Speech, gpx, px *netproxy.Proxy, log *slog.Logger) (provider.Provider, error) {
+func newProvider(ctx context.Context, sp *geminispeech.Speech, fallbackSyn speech.Synthesizer, gpx, px *netproxy.Proxy, log *slog.Logger) (provider.Provider, error) {
 	switch *providerName {
 	case "gemini":
 		cfg := gemini.Config{
@@ -414,7 +429,7 @@ func newProvider(ctx context.Context, sp *geminispeech.Speech, gpx, px *netproxy
 			Effort:      *claudeEffort,
 			WebSearch:   *googleSearch,
 			Recognizer:  sp,
-			Synthesizer: sp,
+			Synthesizer: speech.NewFallback(sp, fallbackSyn, log),
 			Logger:      log,
 		}
 		if px != nil {
@@ -437,7 +452,8 @@ func newProvider(ctx context.Context, sp *geminispeech.Speech, gpx, px *netproxy
 			cfg.HTTPClient = px.Client(0)
 		}
 		osp := openaispeech.New(scfg)
-		cfg.Recognizer, cfg.Synthesizer = osp, osp
+		cfg.Recognizer = osp
+		cfg.Synthesizer = speech.NewFallback(osp, fallbackSyn, log)
 		return openaichat.New(cfg)
 	case "echo":
 		return echo.Provider{}, nil

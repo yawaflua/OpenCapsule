@@ -1,0 +1,16 @@
+{
+  "id": "sanotts",
+  "name": "sanoTTS",
+  "version": "1.0.0",
+  "description": "Сверхлёгкий офлайн-синтез речи sanoTTS (200 КБ – 3 МБ на голос, без PyTorch и ONNX). Подходит для полностью локальной колонки (TinyASR + Ollama + sanoTTS) и как запасной TTS на случай сбоя облачных сервисов.",
+  "server": {"command": ["python3", "sanotts_plugin.py"]},
+  "config": {
+    "voice": "ru-nano",
+    "voices": ["ru-nano", "ru", "en-hfc-nano", "heart-nano", "uk-nano", "de-nano"],
+    "sample_rate": 24000,
+    "length_scale": 1.0,
+    "cache_dir": "",
+    "voice_dir": "",
+    "piperlite_g2p": "espeak"
+  }
+}
