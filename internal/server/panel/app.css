@@ -517,3 +517,24 @@ body:not(.tunable) .tunable { display: none; }
 .pui-form { margin-top: 10px; }
 .pui-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; margin: 6px 0; }
 .pui-check input { width: auto; }
+
+/* Telemetry preview and speaker resource chips */
+.telemetry-preview {
+  margin: 8px 0 0; padding: 12px; border-radius: var(--md-shape-s);
+  background: var(--md-surface-container-highest); color: var(--md-on-surface);
+  font: 12px/18px "Roboto Mono", ui-monospace, Menlo, monospace;
+  overflow-x: auto; max-height: 280px;
+}
+.device-telemetry {
+  margin-top: 12px; padding-top: 10px;
+  border-top: 1px solid var(--md-outline-variant);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.telemetry-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.telemetry-label { color: var(--md-on-surface-variant); font-weight: 500; margin-right: 2px; }
+.telemetry-chip {
+  padding: 2px 8px; border-radius: var(--md-shape-full);
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+  font-variant-numeric: tabular-nums;
+}
+

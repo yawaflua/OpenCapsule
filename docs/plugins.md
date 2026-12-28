@@ -91,7 +91,9 @@ docker compose up -d --build    # PostgreSQL и контейнер с сайто
 | [mood](../examples/plugins/mood) | сервер, Python | меняет характер Маруси, `ring.set`, своя страница в панели |
 | [ytmusic](../examples/plugins/ytmusic) | сервер, Python | музыка с YouTube Music, `media.play_url`, страница с поиском |
 | [ollama](../examples/plugins/ollama) | сервер, Python | своя модель (провайдер): история, стриминг, вызовы функций |
-| [piper](../examples/plugins/piper) | сервер, Python | офлайн-синтез речи |
+| [piper](../examples/plugins/piper) | сервер, Python | офлайн-синтез речи (Piper) |
+| [sanotts](../examples/plugins/sanotts) | сервер, Python | сверхлёгкий офлайн-синтез речи (sanoTTS, ~200 КБ – 3 МБ, без PyTorch/ONNX) |
+| [tinyasr](../examples/plugins/tinyasr) | сервер, Rust | офлайн-распознавание речи (TinyASR вместо Whisper) |
 
 ```sh
 # Самый простой: «подбрось монетку» на Python

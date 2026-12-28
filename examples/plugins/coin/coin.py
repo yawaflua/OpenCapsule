@@ -33,7 +33,11 @@ plugin = Plugin()
     "Use it whenever the user asks to flip or toss a coin, or asks heads or tails.",
 )
 def coin_flip(call):
-    return {"side": random.choice(["орёл", "решка"])}
+    side = random.choice(["орёл", "решка"])
+    # Example custom metric: exported at /metrics as
+    # marusya_plugin_coin_flips_total{side="..."}.
+    plugin.metric_inc("flips_total", 1, {"side": side}, "Coin flips by outcome.")
+    return {"side": side}
 
 
 if __name__ == "__main__":

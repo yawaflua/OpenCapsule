@@ -140,6 +140,20 @@ func (s *session) run(ctx context.Context) error {
 
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
+	var statsC <-chan time.Time
+	var statsTick *time.Ticker
+	var firstStats *time.Timer
+	var firstStatsC <-chan time.Time
+	if s.a.stats != nil && s.a.cfg.StatsInterval > 0 {
+		statsTick = time.NewTicker(s.a.cfg.StatsInterval)
+		defer statsTick.Stop()
+		statsC = statsTick.C
+		// Send one early snapshot shortly after connect so the panel has
+		// live CPU/RAM data without waiting a full 30s interval.
+		firstStats = time.NewTimer(min(2*time.Second, s.a.cfg.StatsInterval))
+		defer firstStats.Stop()
+		firstStatsC = firstStats.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -177,6 +191,13 @@ func (s *session) run(ctx context.Context) error {
 			sctx, cancel := context.WithTimeout(ctx, sendTimeout)
 			s.conn.Send(sctx, &models.Message{Type: models.TypeLog, Log: &l})
 			cancel()
+		case <-firstStatsC:
+			firstStatsC = nil
+			st := s.a.stats.Sample()
+			s.send(ctx, &models.Message{Type: models.TypeStats, Stats: &st})
+		case <-statsC:
+			st := s.a.stats.Sample()
+			s.send(ctx, &models.Message{Type: models.TypeStats, Stats: &st})
 		case <-tick.C:
 			s.checkTimeouts(ctx)
 		}

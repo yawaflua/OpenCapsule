@@ -501,6 +501,53 @@ impl Host {
         self.inner
             .notify("provider.output", json!({ "session": session, "text": text }))
     }
+
+    /// Reports a custom counter increment (exported as `marusya_plugin_<id>_<name>`).
+    pub fn metric_inc(&self, name: &str, delta: f64, labels: Value, help: &str) {
+        self.report_metric(name, "counter", delta, labels, help, None);
+    }
+
+    /// Sets a custom plugin gauge value.
+    pub fn metric_set(&self, name: &str, value: f64, labels: Value, help: &str) {
+        self.report_metric(name, "gauge", value, labels, help, None);
+    }
+
+    /// Observes a sample in a custom plugin histogram.
+    pub fn metric_observe(
+        &self,
+        name: &str,
+        value: f64,
+        labels: Value,
+        help: &str,
+        buckets: Option<&[f64]>,
+    ) {
+        self.report_metric(name, "histogram", value, labels, help, buckets);
+    }
+
+    fn report_metric(
+        &self,
+        name: &str,
+        kind: &str,
+        value: f64,
+        labels: Value,
+        help: &str,
+        buckets: Option<&[f64]>,
+    ) {
+        let mut params = Map::new();
+        params.insert("name".into(), json!(name));
+        params.insert("kind".into(), json!(kind));
+        params.insert("value".into(), json!(value));
+        if labels.is_object() {
+            params.insert("labels".into(), labels);
+        }
+        if !help.is_empty() {
+            params.insert("help".into(), json!(help));
+        }
+        if let Some(b) = buckets {
+            params.insert("buckets".into(), json!(b));
+        }
+        let _ = self.inner.notify("metrics.report", Value::Object(params));
+    }
 }
 
 type ToolHandler = Arc<dyn Fn(ToolCall, &Host) -> Result<Value, RpcError> + Send + Sync>;

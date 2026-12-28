@@ -7,6 +7,7 @@ import type {
   ProjectVersion,
   SearchProjectResult,
   SessionState,
+  TelemetryStats,
   User,
   VersionTag,
 } from '../types'
@@ -265,6 +266,9 @@ export const api = {
   },
   downloadUrl(slug: string, version = 'latest') {
     return `${API_BASE}/v1/projects/slug/${encodeURIComponent(slug)}/versions/${encodeURIComponent(version)}:download`
+  },
+  telemetryStats() {
+    return request<TelemetryStats>('/v1/telemetry/stats')
   },
 }
 

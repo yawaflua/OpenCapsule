@@ -425,6 +425,29 @@ func (p *Plugin) Log(level, format string, args ...any) {
 	c.Notify(MethodLog, LogParams{Level: level, Message: fmt.Sprintf(format, args...)})
 }
 
+// ReportMetric sends one custom metric sample to the server's /metrics
+// registry (best-effort notification; ignored before Run or on agents).
+func (p *Plugin) ReportMetric(m MetricParams) {
+	if c, err := p.rpc(); err == nil {
+		c.Notify(MethodMetricsReport, m)
+	}
+}
+
+// MetricInc increments a custom plugin counter by delta (>= 0).
+func (p *Plugin) MetricInc(name string, delta float64, labels map[string]string, help string) {
+	p.ReportMetric(MetricParams{Name: name, Kind: "counter", Value: delta, Labels: labels, Help: help})
+}
+
+// MetricSet sets a custom plugin gauge to value.
+func (p *Plugin) MetricSet(name string, value float64, labels map[string]string, help string) {
+	p.ReportMetric(MetricParams{Name: name, Kind: "gauge", Value: value, Labels: labels, Help: help})
+}
+
+// MetricObserve records one sample in a custom plugin histogram.
+func (p *Plugin) MetricObserve(name string, value float64, labels map[string]string, help string, buckets []float64) {
+	p.ReportMetric(MetricParams{Name: name, Kind: "histogram", Value: value, Labels: labels, Help: help, Buckets: buckets})
+}
+
 // Request makes a request to the assistant on a speaker as if the user had
 // said text; the answer is spoken there. device may be empty for the only
 // speaker. Server only.

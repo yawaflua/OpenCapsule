@@ -34,6 +34,7 @@ import (
 
 	"github.com/yawaflua/marusya-gemini/internal/alarms"
 	"github.com/yawaflua/marusya-gemini/internal/media"
+	"github.com/yawaflua/marusya-gemini/internal/metrics"
 	"github.com/yawaflua/marusya-gemini/internal/plugin"
 	"github.com/yawaflua/marusya-gemini/internal/provider"
 	"github.com/yawaflua/marusya-gemini/internal/provider/registry"
@@ -42,6 +43,7 @@ import (
 	"github.com/yawaflua/marusya-gemini/internal/skills/alarm"
 	"github.com/yawaflua/marusya-gemini/internal/skills/spotify"
 	"github.com/yawaflua/marusya-gemini/internal/speech"
+	"github.com/yawaflua/marusya-gemini/internal/telemetry"
 	"github.com/yawaflua/marusya-gemini/internal/transport"
 )
 
@@ -145,6 +147,18 @@ type Config struct {
 	// PluginBackends, if set, gets the plugin manager, so the provider
 	// registry can use the model providers and speech of plugins.
 	PluginBackends *plugin.Backends
+	// TelemetryEnabled sends anonymous daily usage snapshots to TelemetryURL.
+	TelemetryEnabled bool
+	// TelemetryURL is the endpoint receiving anonymous telemetry reports
+	// (e.g. https://marusya.ywfl.dev/v1/telemetry). Empty disables sending.
+	TelemetryURL string
+	// TelemetryIDFile stores the anonymous random install UUID. When empty
+	// and SettingsFile is set, it defaults to telemetry-id next to it.
+	TelemetryIDFile string
+	// MetricsEnabled exposes Prometheus metrics at GET /metrics.
+	MetricsEnabled bool
+	// MetricsToken protects GET /metrics with a Bearer token when non-empty.
+	MetricsToken string
 	// Version is shown in the web panel.
 	Version string
 	// Logger receives structured logs.
@@ -172,12 +186,14 @@ func (c *Config) setDefaults() {
 // Server is an HTTP handler serving the device streaming endpoint and the
 // web panel.
 type Server struct {
-	cfg     Config
-	mux     *http.ServeMux
-	started time.Time
-	events  *hub
-	panel   *panelAuth
-	alarms  *alarms.Store
+	cfg         Config
+	mux         *http.ServeMux
+	started     time.Time
+	events      *hub
+	panel       *panelAuth
+	alarms      *alarms.Store
+	metrics     *metrics.Registry
+	telemetryID string
 
 	smu      sync.RWMutex
 	settings Settings
@@ -211,8 +227,10 @@ func New(cfg Config) *Server {
 		mux:     http.NewServeMux(),
 		started: time.Now(),
 		events:  newHub(),
+		metrics: metrics.New(cfg.Version),
 		devices: make(map[string]*deviceSession),
 	}
+	s.telemetryID = telemetry.LoadOrCreateID(s.telemetryIDPath())
 	s.profiles = map[string]Profile{}
 	if cfg.ProfilesFile != "" {
 		ps, err := loadProfiles(cfg.ProfilesFile)
@@ -258,6 +276,7 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("POST /v1/ask", s.handleAsk)
 	s.mux.HandleFunc("GET "+media.Path, s.handleMedia)
 	s.mux.HandleFunc(PluginHTTPPrefix+"{id}/{path...}", s.handlePluginHTTP)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok\n"))
 	})
@@ -441,8 +460,10 @@ func newID() string {
 func (s *Server) register(d *deviceSession) {
 	s.dmu.Lock()
 	s.devices[d.id] = d
-	woke := len(s.devices) == 1
+	n := len(s.devices)
+	woke := n == 1
 	s.dmu.Unlock()
+	s.metrics.SetDevicesConnected(n)
 	if woke {
 		s.cfg.Logger.Info("speaker connected; waking up")
 	}
@@ -453,8 +474,11 @@ func (s *Server) register(d *deviceSession) {
 func (s *Server) unregister(d *deviceSession) {
 	s.dmu.Lock()
 	delete(s.devices, d.id)
-	asleep := len(s.devices) == 0
+	n := len(s.devices)
+	asleep := n == 0
 	s.dmu.Unlock()
+	s.metrics.SetDevicesConnected(n)
+	s.metrics.RemoveDevice(d.hello.DeviceID)
 	if asleep {
 		s.cfg.Logger.Info("no speakers connected; sleeping until one connects")
 	}

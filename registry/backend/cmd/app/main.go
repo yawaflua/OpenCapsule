@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yawaflua/marusya-gemini/registry/backend/internal/adapters"
 	"github.com/yawaflua/marusya-gemini/registry/backend/internal/config"
 	"github.com/yawaflua/marusya-gemini/registry/backend/internal/httpapi"
 )
@@ -34,10 +35,14 @@ func run() error {
 
 	provider := config.Provider{}
 	service := provider.RegistryServer(ctx)
+	var handlerOpts []httpapi.Option
+	if store, ok := (*provider.DB(ctx)).(adapters.TelemetryStore); ok {
+		handlerOpts = append(handlerOpts, httpapi.WithTelemetry(store))
+	}
 	httpAddress := fmt.Sprint(provider.C().HTTP.Host, ":", provider.C().HTTP.Port)
 	httpServer := &http.Server{
 		Addr:              httpAddress,
-		Handler:           httpapi.NewHandler(service, provider.Authenticator(ctx), provider.C().HTTP.SiteDir),
+		Handler:           httpapi.NewHandler(service, provider.Authenticator(ctx), provider.C().HTTP.SiteDir, handlerOpts...),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

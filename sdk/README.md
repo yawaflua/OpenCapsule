@@ -116,6 +116,7 @@ Go, Rust и Python SDK умеют всё, что описано ниже. C++ SD
 | `host.request` | `{"device":"kitchen","text":"Какая погода?"}` | — | сервер |
 | `host.instructions` | `{"text":"Отвечай как пират."}` | — | сервер |
 | `provider.output` (уведомление) | `{"session":"...","text":"часть ответа"}` | — | сервер |
+| `metrics.report` (уведомление) | `{"name":"flips_total","kind":"counter","value":1,"labels":{"side":"орёл"},"help":"..."}` | — | сервер |
 
 - `host.command` выполняет действие колонки, перечисленное в её `hello.capabilities`
   (`internal/models/command.go`): `volume.set`, `media.control`, `media.play_search`,
@@ -220,6 +221,13 @@ Go, Rust и Python SDK умеют всё, что описано ниже. C++ SD
 | провайдер | `p.Provider(spec, ProviderHandler{Turn, Close})`, `turn.Write(text)` | `@plugin.provider(name, label, close=fn)`, `turn.write(text)` |
 | речь | `p.Speech(spec, SpeechHandler{Synthesize, Transcribe})` | `@plugin.synthesizer(...)`, `@plugin.transcriber(...)`, `plugin.set_speech(...)` |
 | HTTP | `p.HTTP(http.Handler, public)` | `@plugin.http(public=False)` |
+| метрики (`/metrics`) | `p.MetricInc`, `p.MetricSet`, `p.MetricObserve` | `plugin.metric_inc`, `plugin.metric_set`, `plugin.metric_observe` |
+
+В Rust SDK для метрик доступны `host.metric_inc`, `host.metric_set` и `host.metric_observe`.
+Метрики экспортируются на `/metrics` с префиксом `marusya_plugin_<id>_<name>` (поддерживаются
+типы `counter`, `gauge` и `histogram`, лимит — 128 серий на плагин). Минимальный пример см. в
+`examples/plugins/coin/coin.py`, расширенный (скорость стрима, тайминги, ошибки) — в
+`examples/plugins/nikgob/bridge.go`.
 
 В Go обработчик HTTP — обычный `http.Handler`. В Python функция получает `HTTPRequest` (`method`,
 `path`, `query`, `headers`, `body`, `arg()`, `json()`) и возвращает строку (HTML), dict/list
