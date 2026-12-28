@@ -209,6 +209,22 @@
               <button type="button" class="btn tonal" id="kws-upload-btn">Загрузить model.bin</button>
             </div>
           </div>
+          <div class="field span2" id="telemetry-field">
+            <span>Телеметрия <em>— открытая статистика проекта</em></span>
+            <label class="kws-check"><input type="checkbox" id="set-telemetry"> Включить телеметрию? Она полностью анонимна и не обязательна. Собираются только данные для статистики: модель колонки, версии сервера и агента, типы ИИ/речи/KWS и ID плагинов из каталога — без ошибок, фраз и личных данных.</label>
+            <div class="kws-file-row">
+              <button type="button" class="btn outlined small" id="telemetry-preview-btn">Показать отправляемые данные</button>
+            </div>
+            <pre id="telemetry-preview" class="telemetry-preview" hidden></pre>
+          </div>
+          <div class="field span2" id="metrics-field">
+            <span>Метрики Prometheus (<code>/metrics</code>) <em>— для Grafana, VictoriaMetrics, OpenTelemetry</em></span>
+            <label class="kws-check"><input type="checkbox" id="set-metrics"> Включить эндпоинт <code>/metrics</code> (тайминги ответов, TTFT/TTFA, ошибки, нагрузка колонок и метрики плагинов)</label>
+            <label class="field" style="margin-top:6px">
+              <span>Токен доступа <code>Bearer</code> <em>— необязательно</em></span>
+              <input id="set-metrics-token" type="password" autocomplete="new-password" placeholder="Пусто — /metrics открыт в локальной сети">
+            </label>
+          </div>
         </div>
 
         <p id="settings-error" class="error" hidden></p>
@@ -337,6 +353,7 @@
       <span class="badge" data-f="version" hidden></span>
     </div>
     <dl class="facts" data-f="facts"></dl>
+    <div class="device-telemetry" data-f="telemetry" hidden></div>
     <div class="row">
       <button class="btn tonal small" data-act="forget">Забыть разговор</button>
       <button class="btn text small" data-act="refresh">Обновить состояние</button>

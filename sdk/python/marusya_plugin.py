@@ -290,6 +290,29 @@ class Plugin:
     def log(self, message, level="info"):
         self._notify("log", {"level": level, "message": str(message)})
 
+    def metric_report(self, name, kind, value, labels=None, help="", buckets=None):
+        """Reports a custom metric sample to the server's /metrics endpoint."""
+        params = {"name": name, "kind": kind, "value": float(value)}
+        if labels:
+            params["labels"] = {str(k): str(v) for k, v in labels.items()}
+        if help:
+            params["help"] = str(help)
+        if buckets:
+            params["buckets"] = [float(b) for b in buckets]
+        self._notify("metrics.report", params)
+
+    def metric_inc(self, name, delta=1.0, labels=None, help=""):
+        """Increments a custom plugin counter (exported as marusya_plugin_<id>_<name>)."""
+        self.metric_report(name, "counter", delta, labels=labels, help=help)
+
+    def metric_set(self, name, value, labels=None, help=""):
+        """Sets a custom plugin gauge (exported as marusya_plugin_<id>_<name>)."""
+        self.metric_report(name, "gauge", value, labels=labels, help=help)
+
+    def metric_observe(self, name, value, labels=None, help="", buckets=None):
+        """Observes a sample in a custom plugin histogram."""
+        self.metric_report(name, "histogram", value, labels=labels, help=help, buckets=buckets)
+
     def _notify(self, method, params):
         self._write({"jsonrpc": "2.0", "method": method, "params": params})
 

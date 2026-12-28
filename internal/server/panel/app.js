@@ -471,6 +471,10 @@ function renderDetail() {
     ["Сессия модели", d.model_session ? "открыта (помнит разговор)" : "закрыта"],
     ["Версия агента", (d.agent_version || "неизвестна") + (d.outdated ? ` (сервер ${state.info.version})` : "") + (d.auto_update ? " · OTA" : "")],
   ];
+  if (d.hardware && (d.hardware.model || d.hardware.soc || d.hardware.board)) {
+    const hwParts = [d.hardware.model, d.hardware.soc || d.hardware.board].filter(Boolean);
+    facts.push(["Устройство", hwParts.join(" · ")]);
+  }
   if (d.wake) {
     const words = state.info.settings.wake_words;
     facts.push(["Ключевое слово", {
@@ -480,6 +484,7 @@ function renderDetail() {
     }[d.wake] || d.wake]);
   }
   f(box, "facts").replaceChildren(...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))));
+  renderDeviceTelemetry(f(box, "telemetry"), d);
 
   const sayOff = f(box, "say-off");
   const sayForm = f(box, "say-form");
@@ -517,6 +522,49 @@ function renderDetail() {
   }
   renderBT(box, d.session, live.bt);
   renderSurface(box, live.surface);
+}
+
+function formatMiB(bytes) {
+  return `${Math.round(bytes / (1024 * 1024))} МБ`;
+}
+
+function renderDeviceTelemetry(box, d) {
+  if (!box) return;
+  const rows = [];
+  if (d.stats) {
+    const st = d.stats;
+    const chips = [];
+    chips.push(`CPU ${Math.round(st.cpu_percent || 0)}%`);
+    if (st.mem_total_bytes > 0) {
+      const used = Math.max(0, st.mem_total_bytes - (st.mem_avail_bytes || 0));
+      let ram = `ОЗУ ${formatMiB(used)} / ${formatMiB(st.mem_total_bytes)}`;
+      if (st.agent_rss_bytes > 0) ram += ` (агент ${formatMiB(st.agent_rss_bytes)})`;
+      chips.push(ram);
+    }
+    if (st.tmpfs_total_bytes > 0) {
+      chips.push(`/tmp ${formatMiB(st.tmpfs_used_bytes || 0)} / ${formatMiB(st.tmpfs_total_bytes)}`);
+    }
+    if (st.has_temp) chips.push(`${st.temp_c.toFixed(1)} °C`);
+    if (st.has_wifi) chips.push(`Wi-Fi ${st.wifi_rssi_dbm} дБм`);
+    rows.push(el("div", { class: "telemetry-row" },
+      el("span", { class: "telemetry-label", text: "Ресурсы" }),
+      ...chips.map((t) => el("span", { class: "telemetry-chip", text: t }))));
+  }
+  if (d.last_turn_timing) {
+    const lt = d.last_turn_timing;
+    const parts = [];
+    if (lt.stt_ms > 0) parts.push(`STT ${lt.stt_ms} мс`);
+    if (lt.ttft_ms > 0) parts.push(`TTFT ${lt.ttft_ms} мс`);
+    if (lt.ttfa_ms > 0) parts.push(`TTFA ${lt.ttfa_ms} мс`);
+    if (lt.total_ms > 0) parts.push(`всего ${lt.total_ms} мс`);
+    if (parts.length) {
+      rows.push(el("div", { class: "telemetry-row" },
+        el("span", { class: "telemetry-label", text: "Последний ответ" }),
+        ...parts.map((t) => el("span", { class: "telemetry-chip", text: t }))));
+    }
+  }
+  box.hidden = rows.length === 0;
+  box.replaceChildren(...rows);
 }
 
 const sceneNames = {
@@ -1064,6 +1112,9 @@ function renderSettings() {
   $("#set-wake").value = s.wake_words || "";
   $("#set-wake").disabled = !state.info.wake;
   $("#set-kws").checked = !!s.kws_enabled;
+  $("#set-telemetry").checked = !!s.telemetry_enabled;
+  $("#set-metrics").checked = !!s.metrics_enabled;
+  $("#set-metrics-token").value = s.metrics_token || "";
   renderKWS();
   $("#wake-hint").textContent = state.info.wake
     ? "Русские слова ищет Vosk (быстро), остальные (латиница и другие языки) ищет Whisper. Пустое поле — слушать только кнопку и штатный детектор колонки."
@@ -1076,6 +1127,28 @@ function renderSettings() {
     ? "Изменения сохраняются на сервере и переживут перезапуск."
     : "Изменения действуют до перезапуска сервера. Чтобы они сохранялись, задайте MARUSYA_SETTINGS_FILE.";
 }
+
+$("#telemetry-preview-btn").addEventListener("click", async () => {
+  const pre = $("#telemetry-preview");
+  const btn = $("#telemetry-preview-btn");
+  if (!pre.hidden) {
+    pre.hidden = true;
+    btn.textContent = "Показать отправляемые данные";
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const res = await api("GET", "telemetry/preview");
+    pre.textContent = JSON.stringify(res.report || res, null, 2);
+    pre.hidden = false;
+    btn.textContent = "Скрыть отправляемые данные";
+  } catch (ex) {
+    pre.textContent = "Ошибка: " + ex.message;
+    pre.hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 function renderKWS() {
   const k = state.info.kws;
@@ -1144,6 +1217,9 @@ $("#settings-form").addEventListener("submit", async (e) => {
     model: $("#set-model").value,
     wake_words: $("#set-wake").value,
     kws_enabled: $("#set-kws").checked,
+    telemetry_enabled: $("#set-telemetry").checked,
+    metrics_enabled: $("#set-metrics").checked,
+    metrics_token: $("#set-metrics-token").value,
   };
   const btn = $("button[type=submit]", e.target);
   btn.disabled = true;

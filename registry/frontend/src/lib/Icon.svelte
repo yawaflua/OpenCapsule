@@ -64,6 +64,8 @@
     <path d="M6 2h8l4 4v16H6V2Z"/><path d="M14 2v5h5M9 13h6m-6 4h6"/>
   {:else if name === 'dots'}
     <circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/>
+  {:else if name === 'chart'}
+    <path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/>
   {:else}
     <circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v5h1"/>
   {/if}

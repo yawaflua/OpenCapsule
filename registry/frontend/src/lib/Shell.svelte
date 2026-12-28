@@ -17,6 +17,7 @@
 
   const destinations = [
     { href: '/', label: 'Каталог', icon: 'explore', match: (value: string) => value === '/' || value.startsWith('/project/') },
+    { href: '/stats', label: 'Статистика', icon: 'chart', match: (value: string) => value === '/stats' },
     { href: '/projects', label: 'Мои проекты', icon: 'grid', auth: true, match: (value: string) => value.startsWith('/projects') || value.startsWith('/new-project') },
     { href: '/notifications', label: 'Уведомления', icon: 'bell', auth: true, badge: true, match: (value: string) => value.startsWith('/notifications') },
   ]

@@ -422,6 +422,18 @@ func (in *instance) handle(ctx context.Context, method string, params json.RawMe
 		in.log.Log(ctx, logLevel(p.Level), p.Message)
 		return nil, nil
 
+	case pluginsdk.MethodMetricsReport:
+		var p pluginsdk.MetricParams
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, bad(err)
+		}
+		if mh, ok := h.(MetricsHandler); ok {
+			if err := mh.ReportMetric(in.m.ID, p); err != nil {
+				in.log.Debug("plugin metric rejected", "metric", p.Name, "err", err)
+			}
+		}
+		return nil, nil
+
 	case pluginsdk.MethodCommand:
 		var p pluginsdk.CommandParams
 		if err := json.Unmarshal(params, &p); err != nil {

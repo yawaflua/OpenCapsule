@@ -92,6 +92,9 @@ const (
 	// MethodProviderOutput streams part of the reply during
 	// [MethodProviderTurn]: [ProviderOutputParams] (notification).
 	MethodProviderOutput = "provider.output"
+	// MethodMetricsReport reports a custom plugin metric sample to the
+	// server's Prometheus /metrics registry: [MetricParams] (notification).
+	MethodMetricsReport = "metrics.report"
 )
 
 // Param types.
@@ -255,6 +258,18 @@ type Message struct {
 type LogParams struct {
 	Level   string `json:"level"`
 	Message string `json:"message"`
+}
+
+// MetricParams are sent with [MethodMetricsReport] (notification). Kind is
+// "counter", "gauge" or "histogram". The server prefixes Name with
+// marusya_plugin_<plugin_id>_.
+type MetricParams struct {
+	Name    string            `json:"name"`
+	Kind    string            `json:"kind"`
+	Value   float64           `json:"value"`
+	Labels  map[string]string `json:"labels,omitempty"`
+	Help    string            `json:"help,omitempty"`
+	Buckets []float64         `json:"buckets,omitempty"`
 }
 
 // CommandParams are sent with [MethodCommand]. Device may be empty on the

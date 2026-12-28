@@ -598,3 +598,26 @@ small, time { font-size: .78rem; color: var(--on-surface-variant); }
   .destinations a.active, .bottom-nav a.active .bottom-icon, .segmented button.active, .filter-chip.active { border: 2px solid CanvasText; }
   .status-icon, .notification-icon, .release-icon, .project-row-mark { border: 1px solid CanvasText; }
 }
+
+.stats-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 28px; }
+.stats-header > div:first-child { max-width: 720px; }
+.stats-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.stats-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 24px; }
+.stats-kpi { display: flex; flex-direction: column; gap: 6px; padding: 18px 20px; border-radius: var(--shape-lg); background: var(--surface-low); border: 1px solid var(--outline-variant); }
+.stats-kpi-label { font-size: .78rem; font-weight: 700; color: var(--on-surface-variant); text-transform: uppercase; letter-spacing: .06em; }
+.stats-kpi strong { font-size: 2rem; line-height: 1.1; letter-spacing: -.03em; color: var(--on-surface); }
+.stats-kpi strong.stats-kpi-text { font-size: 1.25rem; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.stats-card { padding: 20px; border-radius: var(--shape-lg); background: var(--surface-low); border: 1px solid var(--outline-variant); }
+.stats-card h3 { margin-bottom: 14px; }
+.stats-empty { margin: 0; font-size: .88rem; }
+.stats-bars { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.stats-bar-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: .88rem; margin-bottom: 5px; }
+.stats-bar-val { font-weight: 700; white-space: nowrap; }
+.stats-bar-val small { font-weight: 500; margin-left: 4px; }
+.stats-plugin-link { color: var(--primary); font-weight: 700; }
+.stats-plugin-link:hover { text-decoration: underline; }
+.stats-bar-track { height: 8px; border-radius: var(--shape-full); background: var(--surface-highest); overflow: hidden; }
+.stats-bar-fill { height: 100%; border-radius: var(--shape-full); background: var(--primary); }
+.stats-footnote { margin-top: 20px; font-size: .82rem; }
+

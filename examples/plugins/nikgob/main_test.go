@@ -24,8 +24,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -665,5 +667,163 @@ func TestAudioBridgeDuckingAndAutoNext(t *testing.T) {
 	}
 	if got[len(got)-1] != "POST /v1/player/next" {
 		t.Fatalf("last call = %q, want POST /v1/player/next (all: %v)", got[len(got)-1], got)
+	}
+}
+
+type recordedMetric struct {
+	kind   string
+	name   string
+	value  float64
+	labels map[string]string
+}
+
+type fakeMetricCommander struct {
+	mu      sync.Mutex
+	failErr error
+	metrics []recordedMetric
+}
+
+func (f *fakeMetricCommander) Command(ctx context.Context, device, action string, args map[string]any) (map[string]any, error) {
+	f.mu.Lock()
+	err := f.failErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{}, nil
+}
+
+func (f *fakeMetricCommander) record(kind, name string, value float64, labels map[string]string) {
+	cp := make(map[string]string, len(labels))
+	for k, v := range labels {
+		cp[k] = v
+	}
+	f.mu.Lock()
+	f.metrics = append(f.metrics, recordedMetric{kind: kind, name: name, value: value, labels: cp})
+	f.mu.Unlock()
+}
+
+func (f *fakeMetricCommander) MetricInc(name string, delta float64, labels map[string]string, help string) {
+	f.record("counter", name, delta, labels)
+}
+
+func (f *fakeMetricCommander) MetricSet(name string, value float64, labels map[string]string, help string) {
+	f.record("gauge", name, value, labels)
+}
+
+func (f *fakeMetricCommander) MetricObserve(name string, value float64, labels map[string]string, help string, buckets []float64) {
+	f.record("histogram", name, value, labels)
+}
+
+func (f *fakeMetricCommander) has(kind, name, labelK, labelV string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.metrics {
+		if m.kind != kind || m.name != name {
+			continue
+		}
+		if labelK == "" || m.labels[labelK] == labelV {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAudioBridgeMetrics(t *testing.T) {
+	ctx := context.Background()
+	payload := bytes.Repeat([]byte("A"), 4096)
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/player/"):
+			w.WriteHeader(http.StatusOK)
+		case strings.Contains(r.URL.Path, "/ok/audio"):
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(payload)
+			}
+		case strings.Contains(r.URL.Path, "/bad/audio"):
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mediaSrv.Close()
+
+	port := mediaSrv.Listener.Addr().(*net.TCPAddr).Port
+	dataDir := t.TempDir()
+	cacheDir := filepath.Join(dataDir, "cache", "remote")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cacheFile := filepath.Join(cacheDir, "track.mp3")
+	if err := os.WriteFile(cacheFile, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	local := newLocalManager(ctx, execRunner{}, nil)
+	local.Configure(t.TempDir(), dataDir, Config{APIPort: port, DataDir: dataDir})
+	cmd := &fakeMetricCommander{}
+	br := newAudioBridge(local, cmd, nil)
+	br.SetTargetDevice("vk-mini")
+
+	// 1. Proxy streaming from local cache file.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/audio/track.mp3?file="+url.QueryEscape(cacheFile), nil)
+	br.handleProxyAudio(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() != len(payload) {
+		t.Fatalf("cache proxy = %d (%d bytes), want 200 (%d bytes)", rec.Code, rec.Body.Len(), len(payload))
+	}
+
+	// 2. Proxy streaming from upstream (200 OK) and upstream error (500).
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/audio/track.mp3?track=ok", nil)
+	br.handleProxyAudio(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() != len(payload) {
+		t.Fatalf("upstream proxy = %d (%d bytes), want 200 (%d bytes)", rec.Code, rec.Body.Len(), len(payload))
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/audio/track.mp3?track=bad", nil)
+	br.handleProxyAudio(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("bad upstream proxy = %d, want 500", rec.Code)
+	}
+
+	// 3. Track start success and speaker command failure.
+	br.applyState(ctx, PlayerState{
+		Status: "playing",
+		Track:  &NowTrack{ID: "ok", Title: "Song", Artists: []string{"Artist"}},
+		Volume: 0.5,
+	}, mediaSrv.URL, "tok")
+
+	cmd.mu.Lock()
+	cmd.failErr = errors.New("speaker offline")
+	cmd.mu.Unlock()
+	br.applyState(ctx, PlayerState{
+		Status: "playing",
+		Track:  &NowTrack{ID: "ok2", Title: "Song 2", Artists: []string{"Artist"}},
+		Volume: 0.5,
+	}, mediaSrv.URL, "tok")
+
+	checks := []struct {
+		kind, name, k, v string
+	}{
+		{"gauge", "active_streams", "", ""},
+		{"counter", "stream_bytes_total", "source", "cache"},
+		{"gauge", "stream_speed_bytes_per_sec", "source", "cache"},
+		{"histogram", "stream_throughput_bytes_per_sec", "source", "cache"},
+		{"counter", "stream_bytes_total", "source", "upstream"},
+		{"gauge", "stream_speed_bytes_per_sec", "source", "upstream"},
+		{"counter", "playback_errors_total", "stage", "proxy_upstream"},
+		{"histogram", "track_probe_duration_seconds", "kind", "upstream"},
+		{"histogram", "track_start_duration_seconds", "source", "upstream"},
+		{"counter", "tracks_started_total", "source", "upstream"},
+		{"counter", "playback_errors_total", "stage", "speaker_cmd"},
+	}
+	for _, c := range checks {
+		if !cmd.has(c.kind, c.name, c.k, c.v) {
+			t.Errorf("missing metric %s %s{%s=%q}", c.kind, c.name, c.k, c.v)
+		}
 	}
 }

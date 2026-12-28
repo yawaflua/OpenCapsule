@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -59,7 +60,20 @@ type SpeakerCommander interface {
 	Command(ctx context.Context, device, action string, args map[string]any) (map[string]any, error)
 }
 
+// MetricReporter is optionally satisfied by SpeakerCommander (such as
+// *pluginsdk.Plugin) to export custom Prometheus metrics via marusya-server.
+type MetricReporter interface {
+	MetricInc(name string, delta float64, labels map[string]string, help string)
+	MetricSet(name string, value float64, labels map[string]string, help string)
+	MetricObserve(name string, value float64, labels map[string]string, help string, buckets []float64)
+}
+
 const seekJumpMs = 2500.0
+
+var (
+	streamSpeedBuckets = []float64{32_000, 64_000, 128_000, 256_000, 512_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000}
+	timingBuckets      = []float64{0.02, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25}
+)
 
 // audioBridge subscribes to nikgobd's /v1/events SSE stream and mirrors track
 // playback, seek, pause/resume/stop, and volume to the selected Marusya speaker.
@@ -67,10 +81,12 @@ const seekJumpMs = 2500.0
 // stream both local Library tracks and Sound-only cache/remote tracks, with
 // seek support via ffmpeg -ss.
 type audioBridge struct {
-	local  *localManager
-	cmd    SpeakerCommander
-	client *http.Client
-	logf   func(level, format string, args ...any)
+	local         *localManager
+	cmd           SpeakerCommander
+	metrics       MetricReporter
+	client        *http.Client
+	logf          func(level, format string, args ...any)
+	activeStreams atomic.Int64
 
 	mu               sync.Mutex
 	targetDevice     string
@@ -109,15 +125,72 @@ func newAudioBridge(local *localManager, cmd SpeakerCommander, logf func(level, 
 	if logf == nil {
 		logf = func(string, string, ...any) {}
 	}
+	metrics, _ := cmd.(MetricReporter)
 	return &audioBridge{
 		local:          local,
 		cmd:            cmd,
+		metrics:        metrics,
 		client:         &http.Client{},
 		logf:           logf,
 		lastVol:        -1,
 		metaCache:      map[string]audioMeta{},
 		trackFileCache: map[string]string{},
 	}
+}
+
+func (b *audioBridge) metricInc(name string, delta float64, labels map[string]string, help string) {
+	if b.metrics != nil {
+		b.metrics.MetricInc(name, delta, labels, help)
+	}
+}
+
+func (b *audioBridge) metricSet(name string, value float64, labels map[string]string, help string) {
+	if b.metrics != nil {
+		b.metrics.MetricSet(name, value, labels, help)
+	}
+}
+
+func (b *audioBridge) metricObserve(name string, value float64, labels map[string]string, help string, buckets []float64) {
+	if b.metrics != nil {
+		b.metrics.MetricObserve(name, value, labels, help, buckets)
+	}
+}
+
+func (b *audioBridge) recordPlaybackError(stage string) {
+	b.metricInc("playback_errors_total", 1, map[string]string{"stage": stage}, "Playback and streaming errors by stage.")
+}
+
+func (b *audioBridge) recordStreamTransfer(source string, bytes int64, elapsed time.Duration) {
+	if bytes <= 0 {
+		return
+	}
+	labels := map[string]string{"source": source}
+	b.metricInc("stream_bytes_total", float64(bytes), labels, "Audio bytes streamed through the nikgob proxy.")
+	if secs := elapsed.Seconds(); secs > 0 {
+		bps := float64(bytes) / secs
+		b.metricSet("stream_speed_bytes_per_sec", bps, labels, "Latest audio streaming speed in bytes per second.")
+		b.metricObserve("stream_throughput_bytes_per_sec", bps, labels, "Distribution of audio streaming speeds in bytes per second.", streamSpeedBuckets)
+	}
+}
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	bytes  int64
+	status int
+}
+
+func (cw *countingResponseWriter) WriteHeader(code int) {
+	cw.status = code
+	cw.ResponseWriter.WriteHeader(code)
+}
+
+func (cw *countingResponseWriter) Write(p []byte) (int, error) {
+	if cw.status == 0 {
+		cw.status = http.StatusOK
+	}
+	n, err := cw.ResponseWriter.Write(p)
+	cw.bytes += int64(n)
+	return n, err
 }
 
 func (b *audioBridge) startProxy(ctx context.Context) {
@@ -166,7 +239,22 @@ func (b *audioBridge) handleProxyAudio(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if seekMs == 0 {
-			http.ServeFile(w, r, clean)
+			if r.Method == http.MethodHead {
+				http.ServeFile(w, r, clean)
+				return
+			}
+			b.metricSet("active_streams", float64(b.activeStreams.Add(1)), nil, "Active audio proxy streams.")
+			defer func() {
+				b.metricSet("active_streams", float64(b.activeStreams.Add(-1)), nil, "Active audio proxy streams.")
+			}()
+			cw := &countingResponseWriter{ResponseWriter: w}
+			start := time.Now()
+			http.ServeFile(cw, r, clean)
+			if cw.status >= 400 {
+				b.recordPlaybackError("proxy_cache")
+			} else {
+				b.recordStreamTransfer("cache", cw.bytes, time.Since(start))
+			}
 			return
 		}
 		inputArg = clean
@@ -176,6 +264,7 @@ func (b *audioBridge) handleProxyAudio(w http.ResponseWriter, r *http.Request) {
 		if seekMs == 0 {
 			req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream, nil)
 			if err != nil {
+				b.recordPlaybackError("proxy_upstream")
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
 			}
@@ -184,10 +273,14 @@ func (b *audioBridge) handleProxyAudio(w http.ResponseWriter, r *http.Request) {
 			}
 			resp, err := b.client.Do(req)
 			if err != nil {
+				b.recordPlaybackError("proxy_upstream")
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
 			}
 			defer resp.Body.Close()
+			if resp.StatusCode >= 400 {
+				b.recordPlaybackError("proxy_upstream")
+			}
 			for _, hk := range []string{"Content-Type", "Content-Length", "Accept-Ranges", "Content-Range"} {
 				if v := resp.Header.Get(hk); v != "" {
 					w.Header().Set(hk, v)
@@ -195,7 +288,18 @@ func (b *audioBridge) handleProxyAudio(w http.ResponseWriter, r *http.Request) {
 			}
 			w.WriteHeader(resp.StatusCode)
 			if r.Method != http.MethodHead {
-				_, _ = io.Copy(w, resp.Body)
+				b.metricSet("active_streams", float64(b.activeStreams.Add(1)), nil, "Active audio proxy streams.")
+				defer func() {
+					b.metricSet("active_streams", float64(b.activeStreams.Add(-1)), nil, "Active audio proxy streams.")
+				}()
+				start := time.Now()
+				n, copyErr := io.Copy(w, resp.Body)
+				if copyErr != nil && r.Context().Err() == nil {
+					b.recordPlaybackError("proxy_upstream")
+				}
+				if resp.StatusCode < 400 {
+					b.recordStreamTransfer("upstream", n, time.Since(start))
+				}
 			}
 			return
 		}
@@ -217,17 +321,28 @@ func (b *audioBridge) handleProxyAudio(w http.ResponseWriter, r *http.Request) {
 		"-f", "wav", "pipe:1")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		b.recordPlaybackError("ffmpeg")
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	if err := cmd.Start(); err != nil {
+		b.recordPlaybackError("ffmpeg")
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	b.metricSet("active_streams", float64(b.activeStreams.Add(1)), nil, "Active audio proxy streams.")
+	defer func() {
+		b.metricSet("active_streams", float64(b.activeStreams.Add(-1)), nil, "Active audio proxy streams.")
+	}()
+	start := time.Now()
 	w.Header().Set("Content-Type", "audio/wav")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, stdout)
-	_ = cmd.Wait()
+	n, copyErr := io.Copy(w, stdout)
+	waitErr := cmd.Wait()
+	if (copyErr != nil || waitErr != nil) && r.Context().Err() == nil {
+		b.recordPlaybackError("ffmpeg")
+	}
+	b.recordStreamTransfer("ffmpeg_seek", n, time.Since(start))
 }
 
 func (b *audioBridge) LoadTarget(configTarget, dataDir string) {
@@ -309,6 +424,7 @@ func (b *audioBridge) Run(ctx context.Context) {
 		err := b.consumeSSE(ctx, apiBase, token)
 		b.setConnected(false, "")
 		if err != nil && ctx.Err() == nil {
+			b.recordPlaybackError("sse")
 			b.logf("debug", "nikgob bridge SSE: %v", err)
 		}
 		select {
@@ -391,6 +507,7 @@ func (b *audioBridge) postNikgob(ctx context.Context, apiBase, token, path strin
 	if payload != nil {
 		raw, err := json.Marshal(payload)
 		if err != nil {
+			b.recordPlaybackError("control")
 			return false
 		}
 		body = bytes.NewReader(raw)
@@ -399,6 +516,7 @@ func (b *audioBridge) postNikgob(ctx context.Context, apiBase, token, path strin
 	defer cancel()
 	req, err := http.NewRequestWithContext(pctx, http.MethodPost, strings.TrimRight(apiBase, "/")+path, body)
 	if err != nil {
+		b.recordPlaybackError("control")
 		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -407,14 +525,26 @@ func (b *audioBridge) postNikgob(ctx context.Context, apiBase, token, path strin
 	}
 	resp, err := b.client.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			b.recordPlaybackError("control")
+		}
 		return false
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b.recordPlaybackError("control")
+		return false
+	}
+	return true
 }
 
 func (b *audioBridge) probeAudio(ctx context.Context, audioURL string) bool {
+	start := time.Now()
+	defer func() {
+		b.metricObserve("track_probe_duration_seconds", time.Since(start).Seconds(),
+			map[string]string{"kind": "upstream"}, "Duration of track availability probes in seconds.", timingBuckets)
+	}()
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(pctx, http.MethodHead, audioURL, nil)
@@ -750,6 +880,7 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		if _, err := b.cmd.Command(cctx, target, action, args); err != nil {
+			b.recordPlaybackError("speaker_cmd")
 			b.logf("warn", "nikgob bridge %s: %v", action, err)
 			b.mu.Lock()
 			b.lastErr = err.Error()
@@ -763,6 +894,7 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 	}
 
 	startTrack := func(seekMs int64) {
+		trackStart := time.Now()
 		b.mu.Lock()
 		b.cancelEndTimerLocked()
 		if trackID != prevTrack {
@@ -780,10 +912,12 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 		upstream := fmt.Sprintf("%s/v1/media/tracks/%s/audio?token=%s",
 			strings.TrimRight(apiBase, "/"), url.PathEscape(trackID), url.QueryEscape(token))
 		var ok bool
+		var source string
 		seekable := true
 		startedPosMs := seekMs
 		durMs := ps.DurationMs
 		if b.probeAudio(ctx, upstream) {
+			source = "upstream"
 			playURL := upstream
 			if proxyBase != "" && seekMs > 0 {
 				playURL = fmt.Sprintf("%s/audio/track.wav?track=%s&seek_ms=%d",
@@ -792,6 +926,7 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 			ok = runCmd("media.play_url", map[string]any{"url": playURL})
 		} else if proxyBase != "" {
 			// In Sound-only mode, nikgobd pulls the track into cache/remote/ over Mesh.
+			cacheStart := time.Now()
 			cacheFile := b.findMatchingCacheFile(ctx, dataDir, ps.Track, ps.DurationMs)
 			if cacheFile == "" {
 				for i := 0; i < 25 && cacheFile == ""; i++ {
@@ -803,7 +938,10 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 					}
 				}
 			}
+			b.metricObserve("track_probe_duration_seconds", time.Since(cacheStart).Seconds(),
+				map[string]string{"kind": "cache"}, "Duration of track availability probes in seconds.", timingBuckets)
 			if cacheFile != "" {
+				source = "cache"
 				if durMs <= 0 {
 					if m := b.probeFileMeta(ctx, cacheFile); m.DurationMs > 0 {
 						durMs = m.DurationMs
@@ -817,18 +955,29 @@ func (b *audioBridge) applyState(ctx context.Context, ps PlayerState, apiBase, t
 					proxyBase, ext, url.QueryEscape(cacheFile), seekMs)
 				ok = runCmd("media.play_url", map[string]any{"url": playURL})
 			} else if ps.Track != nil && strings.TrimSpace(ps.Track.Title) != "" {
+				source = "search"
 				seekable = false
 				startedPosMs = 0
 				q := strings.TrimSpace(strings.Join(ps.Track.Artists, " ") + " " + ps.Track.Title)
 				ok = runCmd("media.play_search", map[string]any{"query": q})
 			}
 		} else if ps.Track != nil && strings.TrimSpace(ps.Track.Title) != "" {
+			source = "search"
 			seekable = false
 			startedPosMs = 0
 			q := strings.TrimSpace(strings.Join(ps.Track.Artists, " ") + " " + ps.Track.Title)
 			ok = runCmd("media.play_search", map[string]any{"query": q})
 		} else {
+			source = "upstream"
 			ok = runCmd("media.play_url", map[string]any{"url": upstream})
+		}
+
+		if source != "" {
+			b.metricObserve("track_start_duration_seconds", time.Since(trackStart).Seconds(),
+				map[string]string{"source": source}, "Time from track event to speaker playback start in seconds.", timingBuckets)
+			if ok {
+				b.metricInc("tracks_started_total", 1, map[string]string{"source": source}, "Tracks started on the speaker by source.")
+			}
 		}
 
 		if pausedNikgob && ok {

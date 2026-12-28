@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yawaflua/marusya-gemini/internal/metrics"
 	"github.com/yawaflua/marusya-gemini/internal/models"
 	"github.com/yawaflua/marusya-gemini/internal/provider"
 	"github.com/yawaflua/marusya-gemini/internal/skills"
@@ -76,6 +77,9 @@ type deviceSession struct {
 	retryText       string // a panel request to resend once if it gets an empty reply
 	turns           int
 	lastTurn        time.Time
+	turnEndAt       time.Time
+	firstOutputAt   time.Time
+	firstAudioAt    time.Time
 	idle            *time.Timer
 	pending         map[string]chan *models.CommandResult
 	wake            *wake.Stream // spotter stream for the wake word, see runWake
@@ -137,6 +141,12 @@ type DeviceInfo struct {
 	Outdated bool `json:"outdated,omitempty"`
 	// AutoUpdate reports that the agent updates itself on connection.
 	AutoUpdate bool `json:"auto_update,omitempty"`
+	// Hardware describes the speaker board/SoC when reported by the agent.
+	Hardware *models.HardwareInfo `json:"hardware,omitempty"`
+	// Stats is the latest resource snapshot reported by the speaker.
+	Stats *models.DeviceStats `json:"stats,omitempty"`
+	// LastTurnTiming holds the latencies of the most recent completed turn.
+	LastTurnTiming *metrics.TurnTiming `json:"last_turn_timing,omitempty"`
 }
 
 func (d *deviceSession) info() DeviceInfo {
@@ -161,26 +171,37 @@ func (d *deviceSession) info() DeviceInfo {
 	if d.serverWake() {
 		wakeState = d.wakeState
 	}
+	var statsPtr *models.DeviceStats
+	if st, ok := d.srv.metrics.DeviceStats(d.hello.DeviceID); ok {
+		statsPtr = &st
+	}
+	var timingPtr *metrics.TurnTiming
+	if lt, ok := d.srv.metrics.LastTurn(d.hello.DeviceID); ok {
+		timingPtr = &lt
+	}
 	return DeviceInfo{
-		Effective:    d.effective(),
-		Wake:         wakeState,
-		Session:      d.id,
-		DeviceID:     d.hello.DeviceID,
-		Remote:       d.remote,
-		Connected:    d.connected,
-		Language:     d.hello.Language,
-		Location:     d.hello.Location,
-		TimeZone:     d.hello.TimeZone,
-		Capabilities: caps,
-		Features:     d.hello.Features,
-		State:        state,
-		ModelSession: d.ps != nil,
-		Turns:        d.turns,
-		LastTurn:     d.lastTurn,
-		CanSay:       provider.AcceptsText(d.cfg.Provider) && slices.Contains(d.hello.Features, models.FeatureRemoteTurn),
-		AgentVersion: d.hello.AgentVersion,
-		Outdated:     d.outdated(),
-		AutoUpdate:   d.hello.AutoUpdate,
+		Effective:      d.effective(),
+		Wake:           wakeState,
+		Session:        d.id,
+		DeviceID:       d.hello.DeviceID,
+		Remote:         d.remote,
+		Connected:      d.connected,
+		Language:       d.hello.Language,
+		Location:       d.hello.Location,
+		TimeZone:       d.hello.TimeZone,
+		Capabilities:   caps,
+		Features:       d.hello.Features,
+		State:          state,
+		ModelSession:   d.ps != nil,
+		Turns:          d.turns,
+		LastTurn:       d.lastTurn,
+		CanSay:         provider.AcceptsText(d.cfg.Provider) && slices.Contains(d.hello.Features, models.FeatureRemoteTurn),
+		AgentVersion:   d.hello.AgentVersion,
+		Outdated:       d.outdated(),
+		AutoUpdate:     d.hello.AutoUpdate,
+		Hardware:       d.hello.Hardware,
+		Stats:          statsPtr,
+		LastTurnTiming: timingPtr,
 	}
 }
 
@@ -320,6 +341,9 @@ func (d *deviceSession) onMessage(m *models.Message) {
 		d.deviceLog(m.Log)
 	case models.TypePlugin:
 		d.onPluginMessage(m.Plugin)
+	case models.TypeStats:
+		d.srv.metrics.UpdateDeviceStats(d.hello.DeviceID, *m.Stats)
+		d.srv.events.devicesChanged()
 	default:
 		d.log.Warn("unexpected message", "type", m.Type)
 	}
@@ -556,6 +580,7 @@ func (d *deviceSession) startTurn(m *models.Message) {
 		d.mu.Lock()
 		d.turnID, d.inTurn, d.awaiting, d.suppress = turnID, true, false, false
 		d.source, d.ending, d.output, d.retryText = SourceVoice, false, false, ""
+		d.turnEndAt, d.firstOutputAt, d.firstAudioAt = time.Time{}, time.Time{}, time.Time{}
 		d.heard.Reset()
 		d.said.Reset()
 		if d.idle != nil {
@@ -568,6 +593,7 @@ func (d *deviceSession) startTurn(m *models.Message) {
 	}
 	if err != nil {
 		d.log.Error("start turn", "err", err)
+		d.srv.metrics.RecordError("provider", "start_turn")
 		d.mu.Lock()
 		d.inTurn = false
 		d.mu.Unlock()
@@ -585,6 +611,9 @@ func (d *deviceSession) endTurn(cancelled bool) {
 	ps, was := d.ps, d.inTurn
 	d.inTurn = false
 	d.awaiting = !cancelled
+	if was && d.turnEndAt.IsZero() {
+		d.turnEndAt = time.Now()
+	}
 	if cancelled {
 		d.suppress = true
 	}
@@ -614,6 +643,7 @@ func (d *deviceSession) cancelTurn() {
 	d.mu.Unlock()
 	d.srv.events.devicesChanged()
 	if pending {
+		d.srv.metrics.RecordTurn(d.hello.DeviceID, d.cfg.Provider.Name(), "cancelled", metrics.TurnTiming{})
 		d.log.Info("turn cancelled while a reply was pending; resetting the model session")
 		ps.Close()
 		d.prewarm()
@@ -629,6 +659,9 @@ func (d *deviceSession) speechEnded(turnID string) {
 	was := d.inTurn && d.vad
 	if was {
 		d.inTurn, d.awaiting = false, true
+		if d.turnEndAt.IsZero() {
+			d.turnEndAt = time.Now()
+		}
 	}
 	d.mu.Unlock()
 	if !was {
@@ -640,6 +673,8 @@ func (d *deviceSession) speechEnded(turnID string) {
 
 // pump forwards provider events to the device until ps ends.
 func (d *deviceSession) pump(ps provider.Session) {
+	d.srv.metrics.AddActiveSessions(1)
+	defer d.srv.metrics.AddActiveSessions(-1)
 	for e := range ps.Events() {
 		d.mu.Lock()
 		turnID, suppress, current := d.turnID, d.suppress, d.ps == ps
@@ -657,6 +692,12 @@ func (d *deviceSession) pump(ps provider.Session) {
 		case provider.EventAudio, provider.EventOutputTranscript, provider.EventToolCall:
 			d.mu.Lock()
 			d.output = true
+			if d.firstOutputAt.IsZero() && (e.Kind == provider.EventOutputTranscript || e.Kind == provider.EventToolCall) {
+				d.firstOutputAt = time.Now()
+			}
+			if d.firstAudioAt.IsZero() && e.Kind == provider.EventAudio {
+				d.firstAudioAt = time.Now()
+			}
 			d.mu.Unlock()
 		case provider.EventTurnComplete:
 			if d.retryEmpty(ps) {
@@ -699,11 +740,14 @@ func (d *deviceSession) pump(ps provider.Session) {
 		case provider.EventInterrupted:
 			err = d.send(&models.Message{Type: models.TypeInterrupted, TurnID: turnID})
 		case provider.EventTurnComplete:
+			now := time.Now()
 			d.mu.Lock()
 			d.awaiting, d.suppress = false, false
 			heard, said := strings.TrimSpace(d.heard.String()), strings.TrimSpace(d.said.String())
 			d.heard.Reset()
 			d.said.Reset()
+			turnEndAt, firstOutputAt, firstAudioAt := d.turnEndAt, d.firstOutputAt, d.firstAudioAt
+			d.turnEndAt, d.firstOutputAt, d.firstAudioAt = time.Time{}, time.Time{}, time.Time{}
 			d.resetIdleLocked()
 			source := d.source
 			ending := d.ending && d.ps == ps
@@ -713,10 +757,32 @@ func (d *deviceSession) pump(ps provider.Session) {
 			}
 			if heard != "" || said != "" {
 				d.turns++
-				d.lastTurn = time.Now()
+				d.lastTurn = now
 			}
 			d.mu.Unlock()
 			if heard != "" || said != "" {
+				provName := d.cfg.Provider.Name()
+				tt := metrics.TurnTiming{Provider: provName, At: now}
+				if e.Metrics != nil {
+					tt.STTMS = e.Metrics.STTMS
+					tt.TTFTMS = e.Metrics.TTFTMS
+					tt.LLMMS = e.Metrics.LLMMS
+					tt.TTSMS = e.Metrics.TTSMS
+				}
+				if !turnEndAt.IsZero() {
+					tt.TotalMS = max(0, now.Sub(turnEndAt).Milliseconds())
+					if !firstAudioAt.IsZero() {
+						tt.TTFAMS = max(0, firstAudioAt.Sub(turnEndAt).Milliseconds())
+					}
+					if tt.TTFTMS == 0 && !firstOutputAt.IsZero() {
+						tt.TTFTMS = max(0, firstOutputAt.Sub(turnEndAt).Milliseconds())
+					}
+				}
+				status := "ok"
+				if suppress {
+					status = "cancelled"
+				}
+				d.srv.metrics.RecordTurn(d.hello.DeviceID, provName, status, tt)
 				d.log.Info("turn", "turn", turnID, "user", heard, "model", said, "cancelled", suppress)
 				d.srv.events.publish(Event{Kind: EventTurn, Session: d.id, Device: d.hello.DeviceID,
 					Source: source, User: heard, Model: said, Cancelled: suppress})
@@ -745,6 +811,7 @@ func (d *deviceSession) pump(ps provider.Session) {
 		}
 		if err != nil {
 			d.log.Warn("forward event", "kind", e.Kind, "err", err)
+			d.srv.metrics.RecordError("transport", "forward_event")
 		}
 	}
 
@@ -768,6 +835,7 @@ func (d *deviceSession) pump(ps provider.Session) {
 	}
 	if err := ps.Err(); err != nil {
 		d.log.Warn("provider session failed", "err", err)
+		d.srv.metrics.RecordError("provider", "session")
 		d.srv.events.publish(Event{Kind: EventError, Session: d.id, Device: d.hello.DeviceID,
 			Error: "сессия модели: " + err.Error()})
 		if pendingReply {
@@ -808,7 +876,14 @@ func (d *deviceSession) expire() {
 func (d *deviceSession) runTools(ps provider.Session, turnID string, calls []provider.ToolCall, suppressed bool) {
 	results := make([]provider.ToolResult, 0, len(calls))
 	for _, c := range calls {
+		start := time.Now()
 		if r, ok := d.execute(turnID, c, suppressed); ok {
+			status := "ok"
+			if r.Err != "" {
+				status = "error"
+				d.srv.metrics.RecordError("tool", c.Name)
+			}
+			d.srv.metrics.RecordTool(c.Name, status, time.Since(start))
 			results = append(results, r)
 		}
 	}
@@ -1038,6 +1113,7 @@ func (d *deviceSession) request(text, source string) error {
 	}
 	d.turnID, d.inTurn, d.awaiting, d.suppress = turnID, false, true, false
 	d.source, d.ending, d.output, d.retryText = source, false, false, text
+	d.turnEndAt, d.firstOutputAt, d.firstAudioAt = time.Now(), time.Time{}, time.Time{}
 	d.heard.Reset()
 	d.heard.WriteString(text)
 	d.said.Reset()

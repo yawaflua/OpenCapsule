@@ -20,7 +20,14 @@ var swaggerUI []byte
 
 // NewHandler serves the API under /v1/ and, if siteDir is set, the built
 // frontend from it on every other path.
-func NewHandler(service projectv1.PluginRegistryServer, authenticator *auth.Authenticator, siteDir string) http.Handler {
+func NewHandler(service projectv1.PluginRegistryServer, authenticator *auth.Authenticator, siteDir string, opts ...Option) http.Handler {
+	var cfg handlerOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
 	jsonMarshaler := &runtime.JSONPb{
 		MarshalOptions: protojson.MarshalOptions{
 			UseProtoNames:   true,
@@ -43,6 +50,7 @@ func NewHandler(service projectv1.PluginRegistryServer, authenticator *auth.Auth
 	}
 
 	mux := http.NewServeMux()
+	registerTelemetryRoutes(mux, cfg.telemetry, cfg.now)
 	mux.Handle("/v1/", authenticator.HTTPMiddleware(gateway))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

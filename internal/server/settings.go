@@ -49,21 +49,33 @@ type Settings struct {
 	// models.KWSInfo): the server then serves the spotter binary and the
 	// uploaded model, and does not stream idle audio from the device.
 	KWSEnabled bool `json:"kws_enabled"`
+	// TelemetryEnabled sends anonymous daily usage snapshots (speaker
+	// hardware model, versions, provider/speech/KWS types and catalog
+	// plugin IDs; no errors or personal data) to Config.TelemetryURL.
+	TelemetryEnabled bool `json:"telemetry_enabled"`
+	// MetricsEnabled exposes Prometheus metrics at GET /metrics.
+	MetricsEnabled bool `json:"metrics_enabled"`
+	// MetricsToken, when non-empty, requires "Authorization: Bearer <token>"
+	// on GET /metrics. Empty allows unauthenticated scrapes on the LAN.
+	MetricsToken string `json:"metrics_token,omitempty"`
 }
 
 // settingsOverrides is the on-disk form of [Settings]: only fields differing
-// from defaults are written, and KWSEnabled uses *bool so an omitted field in
-// an existing settings file does not shadow MARUSYA_KWS_ENABLED=true.
+// from defaults are written, and booleans/tokens use pointers so omitted
+// fields in an existing settings file do not shadow env defaults.
 type settingsOverrides struct {
-	SystemInstruction string `json:"system_instruction,omitempty"`
-	Language          string `json:"language,omitempty"`
-	ExtraLanguages    string `json:"extra_languages,omitempty"`
-	DefaultLocation   string `json:"default_location,omitempty"`
-	DefaultTimeZone   string `json:"default_timezone,omitempty"`
-	Model             string `json:"model,omitempty"`
-	Voice             string `json:"voice,omitempty"`
-	WakeWords         string `json:"wake_words,omitempty"`
-	KWSEnabled        *bool  `json:"kws_enabled,omitempty"`
+	SystemInstruction string  `json:"system_instruction,omitempty"`
+	Language          string  `json:"language,omitempty"`
+	ExtraLanguages    string  `json:"extra_languages,omitempty"`
+	DefaultLocation   string  `json:"default_location,omitempty"`
+	DefaultTimeZone   string  `json:"default_timezone,omitempty"`
+	Model             string  `json:"model,omitempty"`
+	Voice             string  `json:"voice,omitempty"`
+	WakeWords         string  `json:"wake_words,omitempty"`
+	KWSEnabled        *bool   `json:"kws_enabled,omitempty"`
+	TelemetryEnabled  *bool   `json:"telemetry_enabled,omitempty"`
+	MetricsEnabled    *bool   `json:"metrics_enabled,omitempty"`
+	MetricsToken      *string `json:"metrics_token,omitempty"`
 }
 
 var (
@@ -72,8 +84,9 @@ var (
 )
 
 const (
-	maxInstruction = 20000
-	maxLocation    = 200
+	maxInstruction  = 20000
+	maxLocation     = 200
+	maxMetricsToken = 256
 )
 
 // validate normalizes s in place and checks every field.
@@ -89,6 +102,13 @@ func (s *Settings) validate(tunable bool) error {
 	s.DefaultTimeZone = strings.TrimSpace(s.DefaultTimeZone)
 	s.Model = strings.TrimSpace(s.Model)
 	s.Voice = strings.TrimSpace(s.Voice)
+	s.MetricsToken = strings.TrimSpace(s.MetricsToken)
+	if len(s.MetricsToken) > maxMetricsToken {
+		return errors.New("слишком длинный токен для /metrics")
+	}
+	if strings.ContainsAny(s.MetricsToken, " \t\r\n") {
+		return errors.New("токен для /metrics не должен содержать пробелы")
+	}
 	kws, err := wake.ParseKeywords(s.WakeWords)
 	if err != nil {
 		return err
@@ -155,6 +175,18 @@ func (s Settings) overrides(def Settings) settingsOverrides {
 		v := s.KWSEnabled
 		o.KWSEnabled = &v
 	}
+	if s.TelemetryEnabled != def.TelemetryEnabled {
+		v := s.TelemetryEnabled
+		o.TelemetryEnabled = &v
+	}
+	if s.MetricsEnabled != def.MetricsEnabled {
+		v := s.MetricsEnabled
+		o.MetricsEnabled = &v
+	}
+	if s.MetricsToken != def.MetricsToken {
+		v := s.MetricsToken
+		o.MetricsToken = &v
+	}
 	return o
 }
 
@@ -178,6 +210,15 @@ func applyOverrides(def Settings, o settingsOverrides) Settings {
 	if o.KWSEnabled != nil {
 		s.KWSEnabled = *o.KWSEnabled
 	}
+	if o.TelemetryEnabled != nil {
+		s.TelemetryEnabled = *o.TelemetryEnabled
+	}
+	if o.MetricsEnabled != nil {
+		s.MetricsEnabled = *o.MetricsEnabled
+	}
+	if o.MetricsToken != nil {
+		s.MetricsToken = *o.MetricsToken
+	}
 	return s
 }
 
@@ -191,6 +232,9 @@ func (c *Config) defaultSettings() Settings {
 		DefaultTimeZone:   c.DefaultTimeZone,
 		WakeWords:         c.WakeWords,
 		KWSEnabled:        c.KWSEnabled,
+		TelemetryEnabled:  c.TelemetryEnabled,
+		MetricsEnabled:    c.MetricsEnabled,
+		MetricsToken:      c.MetricsToken,
 	}
 	if kws, err := wake.ParseKeywords(s.WakeWords); err == nil {
 		s.WakeWords = strings.Join(kws, ", ")

@@ -154,6 +154,7 @@ func (s *Server) routePanel() {
 	s.mux.HandleFunc("POST /panel/api/alarms/{device}", s.panelAPI(s.handleAddAlarm))
 	s.mux.HandleFunc("DELETE /panel/api/alarms/{device}/{id}", s.panelAPI(s.handleDeleteAlarm))
 	s.mux.HandleFunc("DELETE /panel/api/settings", s.panelAPI(s.handleResetSettings))
+	s.mux.HandleFunc("GET /panel/api/telemetry/preview", s.panelAPI(s.handleTelemetryPreview))
 	s.registerProviderAPI()
 	s.registerPluginAPI()
 	s.registerCatalogAPI()

@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yawaflua/marusya-gemini/internal/metrics"
 	"github.com/yawaflua/marusya-gemini/internal/models"
 	"github.com/yawaflua/marusya-gemini/internal/plugin"
 	"github.com/yawaflua/marusya-gemini/internal/tools"
@@ -134,6 +135,17 @@ func (s *Server) pluginsChanged() {
 
 // pluginHost serves the requests of server plugins.
 type pluginHost struct{ s *Server }
+
+func (h pluginHost) ReportMetric(pluginID string, m pluginsdk.MetricParams) error {
+	return h.s.metrics.RecordPluginMetric(pluginID, metrics.PluginMetric{
+		Name:    m.Name,
+		Kind:    metrics.Kind(m.Kind),
+		Value:   m.Value,
+		Labels:  m.Labels,
+		Help:    m.Help,
+		Buckets: m.Buckets,
+	})
+}
 
 var (
 	errNoDevice     = errors.New("колонка не подключена")

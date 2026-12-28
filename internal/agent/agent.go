@@ -30,6 +30,7 @@ import (
 	"github.com/yawaflua/marusya-gemini/internal/controller"
 	"github.com/yawaflua/marusya-gemini/internal/indicator"
 	"github.com/yawaflua/marusya-gemini/internal/models"
+	"github.com/yawaflua/marusya-gemini/internal/sysstats"
 	"github.com/yawaflua/marusya-gemini/internal/transport"
 	"github.com/yawaflua/marusya-gemini/internal/vad"
 	"github.com/yawaflua/marusya-gemini/internal/wakeword"
@@ -87,6 +88,9 @@ type Config struct {
 	// KWSFilesDir holds the downloaded spotter binary and model.
 	// Empty defaults to /tmp/marusya/kws.
 	KWSFilesDir string
+	// StatsInterval controls how often the agent reports [models.TypeStats]
+	// while connected. Zero defaults to 30s; negative disables reporting.
+	StatsInterval time.Duration
 	// OnConnected, if set, runs in its own goroutine after every
 	// (re)connection to the server, with a context ending on disconnect.
 	OnConnected func(ctx context.Context)
@@ -107,6 +111,9 @@ func (c *Config) setDefaults() {
 	}
 	if c.AnswerTimeout == 0 {
 		c.AnswerTimeout = 10 * time.Second
+	}
+	if c.StatsInterval == 0 {
+		c.StatsInterval = 30 * time.Second
 	}
 }
 
@@ -136,6 +143,8 @@ type Agent struct {
 	indicator  indicator.Indicator
 	logs       <-chan models.Log
 	plugins    Plugins
+	stats      *sysstats.Collector
+	hw         *models.HardwareInfo
 	conn       atomic.Pointer[transport.Conn] // the current connection
 
 	frames chan []byte
@@ -177,6 +186,8 @@ func New(cfg Config, log *slog.Logger, deps Deps) *Agent {
 	if deps.Indicator == nil {
 		deps.Indicator = indicator.Nop{}
 	}
+	sc := sysstats.New()
+	_ = sc.Sample()
 	a := &Agent{
 		cfg:        cfg,
 		log:        log,
@@ -187,6 +198,8 @@ func New(cfg Config, log *slog.Logger, deps Deps) *Agent {
 		indicator:  deps.Indicator,
 		logs:       deps.Logs,
 		plugins:    deps.Plugins,
+		stats:      sc,
+		hw:         sc.Hardware(),
 		frames:     make(chan []byte, 64),
 		wakes:      make(chan wakeword.Detection, 4),
 		mutes:      make(chan bool, 4),
@@ -342,6 +355,7 @@ func (a *Agent) handshake(ctx context.Context, conn *transport.Conn) (*models.Re
 			PluginTools:     a.pluginTools(),
 			AgentVersion:    a.cfg.Version,
 			AutoUpdate:      a.cfg.AutoUpdate,
+			Hardware:        a.hw,
 		},
 	})
 	if err != nil {
