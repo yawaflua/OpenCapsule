@@ -105,6 +105,10 @@ go build -o examples/plugins/dice/dice ./examples/plugins/dice
 
 # Двусторонний: колонка на C++, сервер на Python
 make -C examples/plugins/speaker-stats CXX=aarch64-linux-gnu-g++ LDFLAGS=-static
+
+# Сборка универсальных (amd64 + arm64) ZIP-архивов всех примеров и публикация в каталог
+./scripts/publish-plugins.sh --build-only
+REGISTRY_TOKEN=<jwt> ./scripts/publish-plugins.sh --arch universal
 ```
 
 Пример на Go:
