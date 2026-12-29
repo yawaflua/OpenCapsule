@@ -1,0 +1,32 @@
+{
+  "id": "kws",
+  "name": "Локальное ключевое слово (KWS)",
+  "version": "1.0.0",
+  "description": "Офлайн-детектор ключевого слова «Маруся» прямо на колонке (TFLite): в покое микрофон не стримится на сервер. По умолчанию подхватывает стоковую модель /usr/share/voice-agent/model.bin или загруженный в панели model.bin.",
+  "agent": {
+    "wakeword": {
+      "command": ["./run.sh"],
+      "env": {
+        "KWS_MODEL": "{{model}}",
+        "KWS_SP_THRESHOLD": "{{sp_threshold}}",
+        "KWS_THRESHOLD": "{{threshold}}",
+        "KWS_RATE": "{{rate}}"
+      }
+    }
+  },
+  "config": {
+    "sp_threshold": 0.2,
+    "threshold": "",
+    "rate": 16000,
+    "model": ""
+  },
+  "assets": [
+    {
+      "name": "model.bin",
+      "label": "Модель TFLite (необязательно)",
+      "description": "Если на колонке нет /usr/share/voice-agent/model.bin или нужна другая модель, загрузите свой файл model.bin.",
+      "max_mb": 8,
+      "optional": true
+    }
+  ]
+}

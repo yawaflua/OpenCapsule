@@ -109,7 +109,13 @@ make -C examples/plugins/speaker-stats CXX=aarch64-linux-gnu-g++ LDFLAGS=-static
 # Сборка универсальных (amd64 + arm64) ZIP-архивов всех примеров и публикация в каталог
 ./scripts/publish-plugins.sh --build-only
 REGISTRY_TOKEN=<jwt> ./scripts/publish-plugins.sh --arch universal
+
+# Сборка и публикация on-device wake word плагина kws (требует Docker для TFLite aarch64-musl)
+./scripts/publish-plugins.sh --only kws --build-only
+REGISTRY_TOKEN=<jwt> ./scripts/publish-plugins.sh --only kws
 ```
+
+Плагины на колонке также могут объявлять секцию `agent.wakeword` (или `wakeword`) для запуска локального детектора ключевого слова (сырой PCM 16 кГц в `stdin`, JSON `{"event":"detection"}` / `{"event":"ready"}` в `stdout`) и секцию `assets` для загрузки пользовательских файлов моделей через веб-панель (см. `examples/plugins/kws/`).
 
 Пример на Go:
 

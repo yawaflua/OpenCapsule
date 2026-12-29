@@ -96,6 +96,12 @@ const TypeCatalogPlugins MessageType = "catalog_plugins"
 // [FeatureStats].
 const TypeStats MessageType = "stats"
 
+// TypeLocalWake reports whether the speaker currently has an active local
+// wake word detector (from MARUSYA_WAKE_COMMAND, a wakeword plugin or the
+// deprecated KWS offer). While active, the server does not ask the speaker
+// to stream idle microphone audio to a server-side spotter.
+const TypeLocalWake MessageType = "local_wake"
+
 // Feature names an optional protocol extension supported by the device.
 type Feature string
 
@@ -131,6 +137,11 @@ const FeatureTurnMedia Feature = "turn_media"
 // and run the on-device keyword spotter from the server.
 const FeatureOnDeviceKWS Feature = "on_device_kws"
 
+// FeatureWakeWordPlugins means the device runs on-device wake word plugins
+// installed from the catalog, syncs their config/assets and reports
+// [TypeLocalWake].
+const FeatureWakeWordPlugins Feature = "wakeword_plugins"
+
 // FeatureStats means the device reports [Hello.Hardware] and sends periodic
 // [TypeStats] resource snapshots.
 const FeatureStats Feature = "stats"
@@ -159,6 +170,7 @@ type Message struct {
 
 	CatalogPlugins *CatalogPlugins `json:"catalog_plugins,omitempty"`
 	Stats          *DeviceStats    `json:"stats,omitempty"`
+	LocalWake      *LocalWakeState `json:"local_wake,omitempty"`
 
 	// Media is the media player at the start of the turn, sent with
 	// [TypeTurnStart] by devices announcing [FeatureTurnMedia]. Music the
@@ -166,9 +178,24 @@ type Message struct {
 	Media *MediaStatus `json:"media,omitempty"`
 }
 
+// LocalWakeState is the payload of [TypeLocalWake] and optional field of [Hello].
+type LocalWakeState struct {
+	Active bool   `json:"active"`
+	Source string `json:"source,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
 // CatalogPlugins is the payload of [TypeCatalogPlugins].
 type CatalogPlugins struct {
 	Plugins []CatalogPlugin `json:"plugins"`
+}
+
+// CatalogAsset describes a user-uploaded plugin asset file synced from the
+// server into the plugin's directory on the speaker.
+type CatalogAsset struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Path   string `json:"path"`
 }
 
 // CatalogPlugin is a plugin from the plugin catalog for the speaker.
@@ -184,6 +211,14 @@ type CatalogPlugin struct {
 	// ProjectID and Catalog say where the plugin came from.
 	ProjectID string `json:"project_id,omitempty"`
 	Catalog   string `json:"catalog,omitempty"`
+	// Config is the panel-edited JSON config synced into the plugin directory.
+	Config json.RawMessage `json:"config,omitempty"`
+	// Assets lists uploaded asset files that should be downloaded into the
+	// plugin directory on the speaker.
+	Assets []CatalogAsset `json:"assets,omitempty"`
+	// WakeWord reports whether the plugin declares an on-device wake word
+	// spotter.
+	WakeWord bool `json:"wakeword,omitempty"`
 }
 
 // PluginMessage is the payload of [TypePlugin]: Data for the other half of
@@ -281,6 +316,9 @@ type Hello struct {
 	AutoUpdate bool `json:"auto_update,omitempty"`
 	// Hardware describes the speaker's board, SoC, architecture and kernel.
 	Hardware *HardwareInfo `json:"hardware,omitempty"`
+	// LocalWake reports the speaker's local wake word detector state at
+	// connect time (e.g. MARUSYA_WAKE_COMMAND or an installed wakeword plugin).
+	LocalWake *LocalWakeState `json:"local_wake,omitempty"`
 }
 
 // HardwareInfo identifies the speaker hardware for diagnostics and anonymous
@@ -404,6 +442,8 @@ func (m *Message) Validate() error {
 		ok = m.CatalogPlugins != nil
 	case TypeStats:
 		ok = m.Stats != nil
+	case TypeLocalWake:
+		ok = m.LocalWake != nil
 	case TypeTurnStart, TypeTurnEnd, TypeTurnCancel, TypeInterrupted, TypeTurnComplete, TypeListenEnd, TypeRemoteTurn:
 		ok = true
 	default:

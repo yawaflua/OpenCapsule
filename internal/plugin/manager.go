@@ -101,6 +101,7 @@ type Status struct {
 	Since       *time.Time      `json:"since,omitempty"`
 	Tools       []string        `json:"tools"`
 	Config      json.RawMessage `json:"config,omitempty"`
+	Assets      []AssetStatus   `json:"assets,omitempty"`
 	// What a server plugin implements besides tools.
 	Providers    []string             `json:"providers,omitempty"`
 	Speech       []string             `json:"speech,omitempty"`
@@ -380,9 +381,22 @@ func (m *Manager) List() []Status {
 		in.mu.Unlock()
 		s.Enabled = m.Enabled(s.ID)
 		s.Config = m.config(in.m)
+		s.Assets = InspectAssets(in.m.Dir, in.m.Assets)
 		out = append(out, s)
 	}
 	return out
+}
+
+// Manifest returns the manifest of a managed plugin by id.
+func (m *Manager) Manifest(id string) (Manifest, bool) {
+	if m == nil {
+		return Manifest{}, false
+	}
+	in, ok := m.instance(id)
+	if !ok {
+		return Manifest{}, false
+	}
+	return in.m, true
 }
 
 // Errors lists the manifests that could not be loaded.
@@ -483,9 +497,18 @@ func (m *Manager) SetConfig(id string, cfg json.RawMessage) error {
 // config returns the effective configuration of a plugin.
 func (m *Manager) config(man Manifest) json.RawMessage {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if c, ok := m.st.Config[man.ID]; ok {
+		m.mu.Unlock()
 		return c
+	}
+	m.mu.Unlock()
+	if man.Dir != "" {
+		if b, err := os.ReadFile(filepath.Join(man.Dir, SpeakerConfigFile)); err == nil {
+			var obj map[string]any
+			if json.Unmarshal(b, &obj) == nil && obj != nil {
+				return mergeConfig(man.Config, b)
+			}
+		}
 	}
 	return man.Config
 }

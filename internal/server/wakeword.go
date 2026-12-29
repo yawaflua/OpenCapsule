@@ -31,17 +31,32 @@ const (
 	wakeUnavailable = "unavailable" // the spotter cannot be reached
 )
 
-// serverWake reports whether the server spots the wake word for this device.
-// When on-device KWS is ready and supported by the device, the server stays
-// out of it so no idle audio is streamed. Older agents or an incomplete KWS
-// setup (missing binary or model) keep using server-side wake word.
-func (d *deviceSession) serverWake() bool {
-	return d.cfg.WakeURL != "" &&
-		!(d.srv.kwsReady() && d.supportsFeature(models.FeatureOnDeviceKWS)) &&
-		slices.Contains(d.hello.Features, models.FeatureServerWake)
+// serverWakeCapable reports whether the server and device support server-side
+// wake word streaming at all (regardless of whether a local spotter is
+// currently active).
+func (d *deviceSession) serverWakeCapable() bool {
+	return d.cfg.WakeURL != "" && slices.Contains(d.hello.Features, models.FeatureServerWake)
 }
 
-// kickWake makes runWake re-read the keywords.
+// serverWake reports whether the server should spot the wake word for this
+// device right now. When the device reports an active local wake word spotter
+// (via MARUSYA_WAKE_COMMAND, a wakeword plugin or KWS), or when an older
+// agent without FeatureWakeWordPlugins uses the deprecated Ready.KWS offer,
+// the server stays out of it so no idle audio is streamed.
+func (d *deviceSession) serverWake() bool {
+	if !d.serverWakeCapable() {
+		return false
+	}
+	if d.localWakeActive.Load() {
+		return false
+	}
+	if !d.supportsFeature(models.FeatureWakeWordPlugins) && d.srv.kwsReady() && d.supportsFeature(models.FeatureOnDeviceKWS) {
+		return false
+	}
+	return true
+}
+
+// kickWake makes runWake re-read the keywords and local wake state.
 func (d *deviceSession) kickWake() {
 	select {
 	case d.wakeKick <- struct{}{}:
@@ -74,14 +89,15 @@ func (d *deviceSession) feedWake(pcm []byte) {
 	}
 }
 
-// runWake keeps a spotter stream open while there are keywords and tells
-// the device to stream its idle audio accordingly.
+// runWake keeps a spotter stream open while there are keywords and no active
+// local wake word detector on the speaker, and tells the device to stream its
+// idle audio accordingly.
 func (d *deviceSession) runWake(ctx context.Context) {
 	backoff := time.Second
 	failing := false
 	for ctx.Err() == nil {
 		kws := d.keywords()
-		if len(kws) == 0 {
+		if len(kws) == 0 || !d.serverWake() {
 			d.setWake(nil, wakeOff)
 			select {
 			case <-ctx.Done():
@@ -127,8 +143,8 @@ func (d *deviceSession) runWake(ctx context.Context) {
 	}
 }
 
-// spot handles detections until the stream fails, ctx ends or the keywords
-// are cleared.
+// spot handles detections until the stream fails, ctx ends, local wake word
+// becomes active, or the keywords are cleared.
 func (d *deviceSession) spot(ctx context.Context, st *wake.Stream, kws []string) {
 	for {
 		select {
@@ -140,6 +156,9 @@ func (d *deviceSession) spot(ctx context.Context, st *wake.Stream, kws []string)
 			}
 			return
 		case <-d.wakeKick:
+			if !d.serverWake() {
+				return
+			}
 			next := d.keywords()
 			if len(next) == 0 {
 				return

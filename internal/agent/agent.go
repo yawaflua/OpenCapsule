@@ -157,8 +157,14 @@ type Agent struct {
 	catMu  sync.Mutex   // syncs of the catalog plugins
 	catGen atomic.Int64 // the newest list of catalog plugins
 
-	kwsMu     sync.Mutex // guards kwsCancel
+	kwsMu     sync.Mutex // guards kwsCancel, kwsOffer, kwsCtx
 	kwsCancel context.CancelFunc
+	kwsOffer  *models.KWSInfo
+	kwsCtx    context.Context
+
+	localWakeMu  sync.Mutex
+	localWake    models.LocalWakeState
+	localWakeSet bool
 }
 
 // Busy reports whether the assistant is using the speaker (listening,
@@ -204,6 +210,9 @@ func New(cfg Config, log *slog.Logger, deps Deps) *Agent {
 		wakes:      make(chan wakeword.Detection, 4),
 		mutes:      make(chan bool, 4),
 	}
+	if a.cfg.KWSSwitch != nil && a.cfg.KWSSwitch.OnState == nil {
+		a.cfg.KWSSwitch.OnState = a.ReportLocalWake
+	}
 	a.alarm = newAlarmClock(a)
 	return a
 }
@@ -227,6 +236,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	go a.fanout(ctx, mic, wakeAudio)
 	a.alarm.start(ctx)
+	a.syncWakeWord()
 	go func() {
 		if err := a.detector.Run(ctx, wakeAudio, a.wakes); err != nil {
 			a.log.Error("wake word detector failed", "err", err)
@@ -356,6 +366,7 @@ func (a *Agent) handshake(ctx context.Context, conn *transport.Conn) (*models.Re
 			AgentVersion:    a.cfg.Version,
 			AutoUpdate:      a.cfg.AutoUpdate,
 			Hardware:        a.hw,
+			LocalWake:       a.localWakeState(),
 		},
 	})
 	if err != nil {

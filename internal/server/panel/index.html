@@ -199,9 +199,9 @@
             <input id="set-wake" spellcheck="false" placeholder="маруся" autocomplete="off">
             <small class="hint" id="wake-hint"></small>
           </label>
-          <div class="field span2" id="kws-field">
-            <span>Локальное ключевое слово <em>— kws на колонке: в покое аудио на сервер не стримится</em></span>
-            <label class="kws-check"><input type="checkbox" id="set-kws"> Слушать слово на устройстве (колонка скачивает бинарь и модель с этого сервера)</label>
+          <div class="field span2" id="kws-field" hidden>
+            <span>Локальное ключевое слово (устарело) <em>— перейдите на плагин <code>kws</code> из каталога плагинов</em></span>
+            <label class="kws-check"><input type="checkbox" id="set-kws"> Слушать слово на устройстве через устаревший механизм (колонка скачивает бинарь и модель с этого сервера)</label>
             <small class="hint" id="kws-status"></small>
             <div class="kws-file-row">
               <label class="btn outlined"><input type="file" id="kws-file" accept=".bin" hidden>Выбрать файл</label>

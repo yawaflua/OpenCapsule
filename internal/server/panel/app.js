@@ -475,13 +475,20 @@ function renderDetail() {
     const hwParts = [d.hardware.model, d.hardware.soc || d.hardware.board].filter(Boolean);
     facts.push(["Устройство", hwParts.join(" · ")]);
   }
-  if (d.wake) {
-    const words = state.info.settings.wake_words;
-    facts.push(["Ключевое слово", {
-      on: `слушает: ${words}`,
-      off: "не задано",
-      unavailable: "распознаватель недоступен",
-    }[d.wake] || d.wake]);
+  if (d.local_wake && d.local_wake.active) {
+    facts.push(["Ключевое слово", `на колонке (${d.local_wake.source || "локально"})`]);
+  } else {
+    if (d.local_wake && d.local_wake.error) {
+      facts.push(["Локальное слово", `ошибка: ${d.local_wake.error}`]);
+    }
+    if (d.wake) {
+      const words = state.info.settings.wake_words;
+      facts.push(["Ключевое слово", {
+        on: `слушает: ${words}`,
+        off: "не задано",
+        unavailable: "распознаватель недоступен",
+      }[d.wake] || d.wake]);
+    }
   }
   f(box, "facts").replaceChildren(...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))));
   renderDeviceTelemetry(f(box, "telemetry"), d);
@@ -1152,8 +1159,11 @@ $("#telemetry-preview-btn").addEventListener("click", async () => {
 
 function renderKWS() {
   const k = state.info.kws;
+  const field = $("#kws-field");
   const out = $("#kws-status");
-  if (!k) {
+  const show = !!(k && (state.info.settings.kws_enabled || k.binary_present || k.model_present));
+  if (field) field.hidden = !show;
+  if (!show) {
     out.textContent = "";
     return;
   }
@@ -1166,6 +1176,7 @@ function renderKWS() {
   if (state.info.settings.kws_enabled && (!k.binary_present || !k.model_present)) {
     t += " Локальный споттер включится только когда на сервере есть и бинарь, и модель (до этого работает серверный).";
   }
+  t += " Рекомендуется перейти на плагин kws из каталога на вкладке «Плагины».";
   out.textContent = t;
 }
 
@@ -1426,7 +1437,7 @@ async function loadPlugins() {
   state.plugins = p;
   // Do not redraw under an open configuration editor.
   if (!$("#plugins-list .plugin-config")) renderPlugins();
-  renderDevicePlugins();
+  if (!$("#plugins-devices .plugin-config")) renderDevicePlugins();
 }
 
 function renderPlugins() {
@@ -1461,7 +1472,8 @@ function renderPlugins() {
         v.description ? el("small", { text: v.description }) : null,
         v.error ? el("small", { class: "error", text: v.error }) : null,
         v.tools.length ? el("div", { class: "tools" }, ...v.tools.map((t) => el("code", { text: t }))) : null,
-        pluginCaps(v)),
+        pluginCaps(v),
+        renderPluginAssets(v.id, v.assets)),
       actions));
   }
   renderPluginTabs();
@@ -1772,10 +1784,65 @@ function renderUINode(n, ctx) {
   }
 }
 
+function renderPluginAssets(pluginId, assets) {
+  if (!assets || !assets.length) return null;
+  const rows = assets.map((a) => {
+    const sizeText = a.present
+      ? `загружен · ${(a.size / 1048576).toFixed(2)} МБ · ${(a.sha256 || "").slice(0, 10)}…`
+      : (a.optional ? "не загружен (необязательно)" : "не загружен");
+    const label = a.label || a.name;
+    const info = el("small", {
+      text: `${label} (${a.name}): ${sizeText}`,
+      title: a.description || "",
+    });
+    const input = el("input", { type: "file", hidden: true });
+    const uploadBtn = el("label", { class: "btn outlined small" }, input, a.present ? "Заменить" : "Загрузить");
+    input.addEventListener("change", async () => {
+      const f = input.files && input.files[0];
+      if (!f) return;
+      const fd = new FormData();
+      fd.append("file", f);
+      uploadBtn.classList.add("disabled");
+      try {
+        const resp = await fetch(`api/plugins/${encodeURIComponent(pluginId)}/assets/${a.name.split("/").map(encodeURIComponent).join("/")}`, {
+          method: "POST",
+          headers: { "X-Marusya-Panel": "1" },
+          credentials: "same-origin",
+          body: fd,
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok) throw new Error((data && data.error) || resp.statusText);
+        state.plugins = data;
+        toast(`Файл ${a.name} загружен`);
+        renderPlugins();
+        renderDevicePlugins();
+      } catch (ex) {
+        toast("Ошибка загрузки: " + ex.message);
+      } finally {
+        input.value = "";
+        uploadBtn.classList.remove("disabled");
+      }
+    });
+    const delBtn = a.present ? el("button", {
+      class: "btn text small",
+      type: "button",
+      text: "Удалить файл",
+      onclick: async (e) => {
+        const path = `plugins/${encodeURIComponent(pluginId)}/assets/${a.name.split("/").map(encodeURIComponent).join("/")}`;
+        const r = await run(e.target, () => api("DELETE", path), `Файл ${a.name} удалён`);
+        if (r) { state.plugins = r; renderPlugins(); renderDevicePlugins(); }
+      },
+    }) : null;
+    return el("div", { class: "plugin-asset" }, info, uploadBtn, delBtn);
+  });
+  return el("div", { class: "plugin-assets" }, ...rows);
+}
+
 function renderDevicePlugins() {
   const list = $("#plugins-devices");
   list.replaceChildren();
   const devs = state.plugins?.devices || [];
+  const spById = new Map((state.plugins?.speaker_plugins || []).map((sp) => [sp.id, sp]));
   if (!devs.length) list.append(el("li", { class: "muted", text: "Нет подключённых колонок." }));
   for (const d of devs) {
     let body;
@@ -1784,11 +1851,26 @@ function renderDevicePlugins() {
       : "плагины выключены: задайте MARUSYA_PLUGINS_DIR в /etc/conf.d/marusya-agent и перезапустите агент" });
     else if (!d.tools.length) body = el("small", { text: "плагины не объявили функций" });
     else body = el("div", { class: "tools" }, ...d.tools.map((t) => el("code", { text: `${t.plugin}: ${t.name}`, title: t.description })));
-    const fromCatalog = (d.from_catalog || []).map((p) => el("div", { class: "row catalog-speaker" },
-      el("small", { text: `из каталога: ${p.id}${p.version ? " v" + p.version : ""}` }),
-      el("button", { class: "btn text small", type: "button", text: "Удалить",
-        onclick: (e) => removeSpeakerPlugin(e.target, d.device, p.id) })));
-    list.append(el("li", { class: "prov plugin" }, el("div", { class: "prov-main" }, el("b", { text: d.device }), body, ...fromCatalog)));
+    let wakeLine = null;
+    if (d.local_wake && d.local_wake.active) {
+      wakeLine = el("small", { text: `Локальное ключевое слово активно (${d.local_wake.source || "локально"})` });
+    } else if (d.local_wake && d.local_wake.error) {
+      wakeLine = el("small", { class: "error", text: `Локальное ключевое слово: ${d.local_wake.error}` });
+    }
+    const fromCatalog = (d.from_catalog || []).map((p) => {
+      const sp = spById.get(p.id);
+      const wrap = el("div", { class: "catalog-speaker-wrap" },
+        el("div", { class: "row catalog-speaker" },
+          el("small", { text: `из каталога: ${p.id}${p.version ? " v" + p.version : ""}` }),
+          p.wakeword ? el("span", { class: "badge ok", text: "ключевое слово" }) : null,
+          sp ? el("button", { class: "btn text small", type: "button", text: "Настройки",
+            onclick: (e) => editPluginConfig(e.target.closest(".catalog-speaker-wrap"), sp) }) : null,
+          el("button", { class: "btn text small", type: "button", text: "Удалить",
+            onclick: (e) => removeSpeakerPlugin(e.target, d.device, p.id) })),
+        sp ? renderPluginAssets(sp.id, sp.assets) : null);
+      return wrap;
+    });
+    list.append(el("li", { class: "prov plugin" }, el("div", { class: "prov-main" }, el("b", { text: d.device }), wakeLine, body, ...fromCatalog)));
   }
 }
 

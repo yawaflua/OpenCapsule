@@ -7,7 +7,7 @@
 # Server plugins mounted by deploy/server/docker-compose.yaml.
 /plugins/
 
-# On-device kws build artifacts and the stock firmware model (see
-# deploy/kws/README.md); the model is copied in at deploy time.
-/deploy/kws/build/
-/deploy/kws/model.bin
+# On-device kws plugin build artifacts and stock firmware model
+# (see examples/plugins/kws/README.md).
+/examples/plugins/kws/build/
+/examples/plugins/kws/model.bin

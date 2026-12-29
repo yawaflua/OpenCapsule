@@ -21,7 +21,7 @@ import (
 // On-device wake word (kws): the server serves the spotter binary (from
 // AgentDir, next to the agent binaries) and the panel-uploaded TFLite
 // model to the speakers, which run the spotter locally — see
-// models.KWSInfo and deploy/kws. Uploads land in Config.KWSModelFile.
+// models.KWSInfo and examples/plugins/kws. Uploads land in Config.KWSModelFile.
 
 const maxKWSModel = 8 << 20 // the stock model is ~1.2 MB; leave headroom
 

@@ -43,7 +43,7 @@ const ManifestFile = "plugin.json"
 //	}
 //
 // A plugin runs on the server, on the speaker or on both, depending on which
-// of "server" and "agent" are present.
+// of "server", "agent" and "wakeword" are present.
 type Manifest struct {
 	ID          string          `json:"id"`
 	Name        string          `json:"name,omitempty"`
@@ -51,6 +51,8 @@ type Manifest struct {
 	Description string          `json:"description,omitempty"`
 	Server      *Side           `json:"server,omitempty"`
 	Agent       *Side           `json:"agent,omitempty"`
+	WakeWord    *WakeWordSpec   `json:"wakeword,omitempty"`
+	Assets      []AssetSpec     `json:"assets,omitempty"`
 	Config      json.RawMessage `json:"config,omitempty"`
 
 	// Dir is the directory of the plugin.
@@ -61,15 +63,88 @@ type Manifest struct {
 type Side struct {
 	// Command is the program and its arguments. A program found in the
 	// plugin directory is started from there, otherwise from PATH.
-	Command []string `json:"command"`
+	Command []string `json:"command,omitempty"`
 	// Env adds environment variables.
 	Env map[string]string `json:"env,omitempty"`
+	// WakeWord, allowed inside "agent", declares an on-device wake word
+	// spotter process (same as top-level "wakeword"). Putting it inside
+	// "agent" also marks the plugin as agent-side for older registries.
+	WakeWord *WakeWordSpec `json:"wakeword,omitempty"`
 }
 
-// Side returns the side for host, or nil.
+// WakeWordSpec describes an on-device keyword spotter process launched by
+// the agent via internal/wakeword/exec. It receives 16 kHz LINEAR16 mono PCM
+// on stdin and prints detection lines (plain text or JSON
+// {"event":"detection",...}) to stdout.
+type WakeWordSpec struct {
+	Command []string          `json:"command"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+// AssetSpec declares a user-supplied file (such as a wake word or speech
+// model) uploaded through the web panel and placed in the plugin directory.
+type AssetSpec struct {
+	Name        string `json:"name"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+	MaxMB       int    `json:"max_mb,omitempty"`
+	Optional    bool   `json:"optional,omitempty"`
+}
+
+// AssetStatus is an [AssetSpec] enriched with on-disk presence and metadata
+// for the web panel.
+type AssetStatus struct {
+	AssetSpec
+	Present  bool   `json:"present"`
+	Size     int64  `json:"size,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
+	Modified string `json:"modified,omitempty"`
+}
+
+// DefaultAssetMaxMB and MaxAssetMaxMB bound uploaded plugin asset sizes.
+const (
+	DefaultAssetMaxMB = 64
+	MaxAssetMaxMB     = 512
+)
+
+// MaxBytes returns the maximum allowed upload size for the asset in bytes.
+func (a AssetSpec) MaxBytes() int64 {
+	mb := a.MaxMB
+	if mb <= 0 {
+		mb = DefaultAssetMaxMB
+	}
+	if mb > MaxAssetMaxMB {
+		mb = MaxAssetMaxMB
+	}
+	return int64(mb) << 20
+}
+
+// WakeWordSpec returns the on-device wake word specification from either
+// top-level "wakeword" or "agent.wakeword", or nil if the plugin is not a
+// wake word spotter.
+func (m Manifest) WakeWordSpec() *WakeWordSpec {
+	if m.WakeWord != nil {
+		return m.WakeWord
+	}
+	if m.Agent != nil {
+		return m.Agent.WakeWord
+	}
+	return nil
+}
+
+// HasAgentSide reports whether the plugin runs on the speaker (either as a
+// JSON-RPC agent plugin, an on-device wake word spotter, or both).
+func (m Manifest) HasAgentSide() bool {
+	return (m.Agent != nil && len(m.Agent.Command) > 0) || m.WakeWordSpec() != nil
+}
+
+// Side returns the JSON-RPC side for host, or nil.
 func (m Manifest) Side(host string) *Side {
 	if host == pluginsdk.HostAgent {
-		return m.Agent
+		if m.Agent != nil && len(m.Agent.Command) > 0 {
+			return m.Agent
+		}
+		return nil
 	}
 	return m.Server
 }
@@ -80,7 +155,7 @@ func (m Manifest) Sides() []string {
 	if m.Server != nil {
 		out = append(out, pluginsdk.HostServer)
 	}
-	if m.Agent != nil {
+	if m.HasAgentSide() {
 		out = append(out, pluginsdk.HostAgent)
 	}
 	return out
@@ -91,17 +166,68 @@ var (
 	toolRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 )
 
+// ValidAssetName reports whether name is a safe relative path inside a plugin
+// directory that does not overwrite manifest or internal metadata files.
+func ValidAssetName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(name))
+	if clean != name || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return false
+	}
+	if clean == ManifestFile {
+		return false
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	return true
+}
+
 // Validate checks the manifest.
 func (m Manifest) Validate() error {
 	if !idRe.MatchString(m.ID) {
 		return fmt.Errorf("plugin id %q: use lowercase letters, digits, '.', '_' and '-'", m.ID)
 	}
-	if m.Server == nil && m.Agent == nil {
-		return fmt.Errorf("plugin %s: neither \"server\" nor \"agent\" is set", m.ID)
+	if m.Server == nil && m.Agent == nil && m.WakeWord == nil {
+		return fmt.Errorf("plugin %s: neither \"server\", \"agent\" nor \"wakeword\" is set", m.ID)
 	}
-	for _, s := range []*Side{m.Server, m.Agent} {
-		if s != nil && (len(s.Command) == 0 || s.Command[0] == "") {
-			return fmt.Errorf("plugin %s: empty command", m.ID)
+	if m.Server != nil {
+		if m.Server.WakeWord != nil {
+			return fmt.Errorf("plugin %s: wakeword is only supported on the agent side", m.ID)
+		}
+		if len(m.Server.Command) == 0 || m.Server.Command[0] == "" {
+			return fmt.Errorf("plugin %s: empty server command", m.ID)
+		}
+	}
+	if m.WakeWord != nil && m.Agent != nil && m.Agent.WakeWord != nil {
+		return fmt.Errorf("plugin %s: duplicate wakeword specification", m.ID)
+	}
+	if m.Agent != nil {
+		hasCmd := len(m.Agent.Command) > 0 && m.Agent.Command[0] != ""
+		if !hasCmd && m.Agent.WakeWord == nil {
+			return fmt.Errorf("plugin %s: empty agent command", m.ID)
+		}
+	}
+	if ww := m.WakeWordSpec(); ww != nil {
+		if len(ww.Command) == 0 || ww.Command[0] == "" {
+			return fmt.Errorf("plugin %s: empty wakeword command", m.ID)
+		}
+	}
+	seenAssets := map[string]bool{}
+	for _, a := range m.Assets {
+		if !ValidAssetName(a.Name) {
+			return fmt.Errorf("plugin %s: invalid asset name %q", m.ID, a.Name)
+		}
+		if seenAssets[a.Name] {
+			return fmt.Errorf("plugin %s: duplicate asset %q", m.ID, a.Name)
+		}
+		seenAssets[a.Name] = true
+		if a.MaxMB < 0 || a.MaxMB > MaxAssetMaxMB {
+			return fmt.Errorf("plugin %s: asset %q max_mb must be 0..%d", m.ID, a.Name, MaxAssetMaxMB)
 		}
 	}
 	if len(m.Config) > 0 {

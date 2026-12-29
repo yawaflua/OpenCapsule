@@ -80,10 +80,12 @@ func (a *Agent) rescanPlugins() {
 	}
 }
 
-// syncCatalog installs, updates and removes catalog plugins to match list.
+// syncCatalog installs, updates and removes catalog plugins to match list,
+// syncing panel-edited config and uploaded assets into each plugin directory.
 func (a *Agent) syncCatalog(ctx context.Context, list []models.CatalogPlugin) {
 	root := a.cfg.PluginsDir
 	want := map[string]bool{}
+	anyChanged := false
 	for _, p := range list {
 		if !validPluginID(p.ID) || !sha512Re.MatchString(p.SHA512) {
 			a.log.Warn("catalog plugin: bad entry", "plugin", p.ID)
@@ -92,18 +94,26 @@ func (a *Agent) syncCatalog(ctx context.Context, list []models.CatalogPlugin) {
 		want[p.ID] = true
 		dir := filepath.Join(root, p.ID)
 		mark, marked := plugin.ReadCatalogMark(dir)
-		if marked && mark.SHA512 == p.SHA512 {
-			continue
+		if !marked {
+			if _, err := os.Lstat(dir); err == nil {
+				a.log.Warn("catalog plugin: a plugin put by hand has the same id, skipped", "plugin", p.ID, "dir", dir)
+				continue
+			}
 		}
-		if _, err := os.Lstat(dir); err == nil && !marked {
-			a.log.Warn("catalog plugin: a plugin put by hand has the same id, skipped", "plugin", p.ID, "dir", dir)
-			continue
+		if !marked || mark.SHA512 != p.SHA512 {
+			if err := a.installCatalogPlugin(ctx, p); err != nil {
+				a.log.Warn("catalog plugin: install failed", "plugin", p.ID, "version", p.Version, "err", err)
+				continue
+			}
+			a.log.Info("catalog plugin installed", "plugin", p.ID, "version", p.Version)
+			anyChanged = true
 		}
-		if err := a.installCatalogPlugin(ctx, p); err != nil {
-			a.log.Warn("catalog plugin: install failed", "plugin", p.ID, "version", p.Version, "err", err)
-			continue
+		if syncPluginConfigFile(dir, p.Config) {
+			anyChanged = true
 		}
-		a.log.Info("catalog plugin installed", "plugin", p.ID, "version", p.Version)
+		if a.syncPluginAssets(ctx, dir, p) {
+			anyChanged = true
+		}
 	}
 
 	entries, _ := os.ReadDir(root)
@@ -120,7 +130,32 @@ func (a *Agent) syncCatalog(ctx context.Context, list []models.CatalogPlugin) {
 			continue
 		}
 		a.log.Info("catalog plugin removed", "plugin", name)
+		anyChanged = true
 	}
+
+	if anyChanged {
+		a.rescanPlugins()
+	}
+	a.syncWakeWord()
+}
+
+func syncPluginConfigFile(dir string, cfg []byte) bool {
+	path := filepath.Join(dir, plugin.SpeakerConfigFile)
+	prev, err := os.ReadFile(path)
+	if len(cfg) == 0 || string(cfg) == "null" {
+		if err == nil {
+			_ = plugin.WritePluginConfig(dir, nil)
+			return true
+		}
+		return false
+	}
+	if err == nil && string(prev) == string(cfg) {
+		return false
+	}
+	if err := plugin.WritePluginConfig(dir, cfg); err != nil {
+		return false
+	}
+	return true
 }
 
 func validPluginID(id string) bool {
@@ -138,7 +173,7 @@ func (a *Agent) installCatalogPlugin(ctx context.Context, p models.CatalogPlugin
 		if m.ID != p.ID {
 			return fmt.Errorf("id плагина в архиве %q, ожидался %q", m.ID, p.ID)
 		}
-		if m.Agent == nil {
+		if !m.HasAgentSide() {
 			return errors.New("у плагина нет половины для колонки")
 		}
 		return nil
