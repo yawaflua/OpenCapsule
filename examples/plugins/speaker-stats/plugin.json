@@ -1,8 +1,17 @@
 {
   "id": "speaker-stats",
   "name": "Статистика колонки",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Пример двустороннего плагина: половина на колонке (C++) знает время работы и считает обращения, половина на сервере (Python) собирает счётчики со всех колонок.",
-  "agent": {"command": ["./speaker-stats"]},
-  "server": {"command": ["python3", "server.py"]}
+  "agent": {
+    "command": [
+      "./speaker-stats"
+    ]
+  },
+  "server": {
+    "command": [
+      "python3",
+      "server.py"
+    ]
+  }
 }

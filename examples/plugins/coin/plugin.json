@@ -1,7 +1,12 @@
 {
   "id": "coin",
   "name": "Монетка",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Подбрасывает монетку: «Маруся, подбрось монетку». Самый простой пример плагина на Python.",
-  "server": {"command": ["python3", "coin.py"]}
+  "server": {
+    "command": [
+      "python3",
+      "coin.py"
+    ]
+  }
 }
