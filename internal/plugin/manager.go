@@ -53,6 +53,12 @@ type ServerHandler interface {
 	Request(ctx context.Context, plugin, device, text string) error
 }
 
+// MetricsHandler is an optional interface implemented by a host [Handler]
+// that exports custom metrics reported by plugins (see pluginsdk.MethodMetricsReport).
+type MetricsHandler interface {
+	ReportMetric(plugin string, m pluginsdk.MetricParams) error
+}
+
 // Config configures a [Manager].
 type Config struct {
 	// Dir holds one subdirectory per plugin.

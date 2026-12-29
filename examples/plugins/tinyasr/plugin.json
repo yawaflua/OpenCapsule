@@ -1,0 +1,15 @@
+{
+  "id": "tinyasr",
+  "name": "TinyASR STT",
+  "version": "1.0.0",
+  "description": "Офлайн-распознавание речи TinyASR на сервере вместо Whisper. Скачайте модель (.tzf.gz) и silero_vad.onnx.gz из TelegramMessenger/TinyASR в папку models/ и выберите речь «plugin:tinyasr/tinyasr» у провайдера.",
+  "server": {"command": ["./tinyasr"]},
+  "config": {
+    "model": "models/en-ru-uk.tzf.gz",
+    "models": {},
+    "vad": "models/silero_vad.onnx.gz",
+    "default_language": "ru",
+    "beam": 4,
+    "threads": 0
+  }
+}

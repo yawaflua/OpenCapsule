@@ -39,7 +39,7 @@ const ManifestFile = "plugin.json"
 //	  "description": "...",
 //	  "server": {"command": ["./weather-station"]},
 //	  "agent":  {"command": ["python3", "agent.py"], "env": {"X": "1"}},
-//	  "config": {"city": "Ashdod"}
+//	  "config": {"city": "London"}
 //	}
 //
 // A plugin runs on the server, on the speaker or on both, depending on which

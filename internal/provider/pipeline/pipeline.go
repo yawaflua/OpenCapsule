@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -263,13 +264,17 @@ func (s *Session) turn(ctx context.Context, pcm []byte, text, note string) {
 	if ctx.Err() != nil || s.closed() {
 		return
 	}
-	defer s.emit(ctx, provider.Event{Kind: provider.EventTurnComplete})
+	var tm provider.TurnMetrics
+	defer func() {
+		s.emit(ctx, provider.Event{Kind: provider.EventTurnComplete, Metrics: &tm})
+	}()
 	log := s.cfg.Logger
 
 	if text == "" {
 		start := time.Now()
 		var err error
 		text, err = s.cfg.Recognizer.Transcribe(ctx, pcm, s.cfg.Options.InputFormat, s.cfg.Options.Language)
+		tm.STTMS = time.Since(start).Milliseconds()
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Warn(s.cfg.Name+": speech recognition failed", "err", err)
@@ -285,27 +290,34 @@ func (s *Session) turn(ctx context.Context, pcm []byte, text, note string) {
 		}
 	}
 
-	out := newOutput(ctx, s)
+	llmStart := time.Now()
+	out := newOutput(ctx, s, llmStart)
 	out.note = note
-	defer out.close()
 	if err := s.conv.Turn(ctx, text, out); err != nil && ctx.Err() == nil {
 		log.Warn(s.cfg.Name+": request failed", "err", err)
 		out.Say(FailedReply)
 	}
+	tm.LLMMS = time.Since(llmStart).Milliseconds()
 	out.Flush()
+	out.close()
+	tm.TTFTMS = out.ttftMS.Load()
+	tm.TTSMS = out.ttsMS.Load()
 }
 
 // Output receives the reply of a turn. Text is turned into speech sentence
 // by sentence; synthesis runs in a goroutine so the next sentence is
 // generated while the previous one is being spoken.
 type Output struct {
-	ctx   context.Context
-	s     *Session
-	buf   strings.Builder
-	queue chan string
-	done  chan struct{}
-	spoke bool
-	note  string
+	ctx      context.Context
+	s        *Session
+	buf      strings.Builder
+	queue    chan string
+	done     chan struct{}
+	spoke    bool
+	note     string
+	llmStart time.Time
+	ttftMS   atomic.Int64
+	ttsMS    atomic.Int64
 }
 
 // WithNote returns the user's text for the model, preceded by the note the
@@ -318,10 +330,16 @@ func (o *Output) WithNote(text string) string {
 	return o.note + "\n" + text
 }
 
-func newOutput(ctx context.Context, s *Session) *Output {
-	o := &Output{ctx: ctx, s: s, queue: make(chan string, 32), done: make(chan struct{})}
+func newOutput(ctx context.Context, s *Session, llmStart time.Time) *Output {
+	o := &Output{ctx: ctx, s: s, queue: make(chan string, 32), done: make(chan struct{}), llmStart: llmStart}
 	go o.run()
 	return o
+}
+
+func (o *Output) markFirstToken() {
+	if !o.llmStart.IsZero() {
+		o.ttftMS.CompareAndSwap(0, max(1, time.Since(o.llmStart).Milliseconds()))
+	}
 }
 
 func (o *Output) run() {
@@ -331,7 +349,9 @@ func (o *Output) run() {
 		if o.ctx.Err() != nil {
 			continue
 		}
+		start := time.Now()
 		pcm, err := syn.Synthesize(o.ctx, text, o.s.cfg.Options.Language)
+		o.ttsMS.Add(time.Since(start).Milliseconds())
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				o.s.cfg.Logger.Warn(o.s.cfg.Name+": speech synthesis failed", "err", err, "text", text)
@@ -353,6 +373,9 @@ func (o *Output) run() {
 
 // Write adds streamed reply text and queues every complete sentence.
 func (o *Output) Write(t string) {
+	if t != "" {
+		o.markFirstToken()
+	}
 	o.buf.WriteString(t)
 	for {
 		s := o.buf.String()
@@ -381,6 +404,7 @@ func (o *Output) Say(text string) {
 	if text == "" {
 		return
 	}
+	o.markFirstToken()
 	o.spoke = true
 	select {
 	case o.queue <- text:

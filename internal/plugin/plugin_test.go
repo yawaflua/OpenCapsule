@@ -59,6 +59,7 @@ func testPlugin() int {
 		if err != nil {
 			return nil, err
 		}
+		p.MetricInc("greetings_total", 1, map[string]string{"who": c.String("name")}, "Greetings handled.")
 		return map[string]any{"text": greeting + ", " + c.String("name"), "volume": vol["level"]}, nil
 	})
 	p.Tool(pluginsdk.ToolSpec{Name: "volume_get", Description: "Clashes with a built-in tool."}, nil)
@@ -79,10 +80,12 @@ func testPlugin() int {
 }
 
 type fakeHandler struct {
-	mu   sync.Mutex
-	sent []string
-	said []string
-	got  chan struct{}
+	mu        sync.Mutex
+	sent      []string
+	said      []string
+	metrics   []pluginsdk.MetricParams
+	got       chan struct{}
+	metricGot chan struct{}
 }
 
 func (h *fakeHandler) Command(_ context.Context, plugin, device, action string, _ map[string]any) (map[string]any, error) {
@@ -107,6 +110,19 @@ func (h *fakeHandler) Send(_ context.Context, plugin, device string, data json.R
 	h.sent = append(h.sent, plugin+"@"+device+": "+string(data))
 	h.mu.Unlock()
 	h.got <- struct{}{}
+	return nil
+}
+
+func (h *fakeHandler) ReportMetric(plugin string, m pluginsdk.MetricParams) error {
+	h.mu.Lock()
+	h.metrics = append(h.metrics, m)
+	h.mu.Unlock()
+	if h.metricGot != nil {
+		select {
+		case h.metricGot <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 
@@ -142,7 +158,7 @@ func wait(t *testing.T, ch <-chan struct{}) {
 func TestManagerRunsGoPlugin(t *testing.T) {
 	root := t.TempDir()
 	writePlugin(t, root, "hello", `{"greeting":"Привет"}`)
-	h := &fakeHandler{got: make(chan struct{}, 4)}
+	h := &fakeHandler{got: make(chan struct{}, 4), metricGot: make(chan struct{}, 4)}
 	m := New(Config{
 		Dir: root, Host: pluginsdk.HostServer, Handler: h,
 		Reserved: func(n string) bool { return n == "volume_get" },
@@ -162,6 +178,12 @@ func TestManagerRunsGoPlugin(t *testing.T) {
 	if out["text"] != "Привет, Маша" || out["volume"] != float64(42) {
 		t.Fatalf("greet = %v", out)
 	}
+	wait(t, h.metricGot)
+	h.mu.Lock()
+	if len(h.metrics) != 1 || h.metrics[0].Name != "greetings_total" || h.metrics[0].Kind != "counter" || h.metrics[0].Labels["who"] != "Маша" {
+		t.Fatalf("metrics = %+v", h.metrics)
+	}
+	h.mu.Unlock()
 
 	m.Event(pluginsdk.Event{Kind: pluginsdk.EventCommand, Device: "kitchen"}) // not subscribed
 	m.Event(pluginsdk.Event{Kind: pluginsdk.EventTurn, Device: "kitchen"})

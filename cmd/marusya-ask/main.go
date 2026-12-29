@@ -48,7 +48,7 @@ import (
 )
 
 var (
-	serverURL = flag.String("server", "", "marusya-server URL, e.g. http://192.168.31.80:8080 (default $MARUSYA_URL, or derived from $MARUSYA_SERVER).")
+	serverURL = flag.String("server", "", "marusya-server URL, e.g. http://192.168.1.10:8080 (default $MARUSYA_URL, or derived from $MARUSYA_SERVER).")
 	token     = flag.String("token", "", "Bearer token (default $MARUSYA_AUTH_TOKEN).")
 	device    = flag.String("device", "", "Speaker device ID; empty picks the first one (default $MARUSYA_DEVICE).")
 	listen    = flag.Bool("listen", false, "Wait for a spoken answer and print it.")
@@ -118,7 +118,7 @@ func baseURL() (string, error) {
 		}
 		return u, nil
 	}
-	return "", errors.New("set -server or $MARUSYA_URL, e.g. http://192.168.31.80:8080")
+	return "", errors.New("set -server or $MARUSYA_URL, e.g. http://192.168.1.10:8080")
 }
 
 type askRequest struct {

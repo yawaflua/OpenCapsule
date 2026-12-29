@@ -168,7 +168,7 @@
           </label>
           <label class="field">
             <span>Часовой пояс</span>
-            <input id="set-timezone" list="timezones" placeholder="Europe/Moscow">
+            <input id="set-timezone" list="timezones" placeholder="UTC">
             <datalist id="timezones"></datalist>
           </label>
           <label class="field">
@@ -178,13 +178,12 @@
               <option value="ru-RU">Русский</option>
               <option value="uk-UA">Українська</option>
               <option value="en-US">English</option>
-              <option value="he-IL">עברית</option>
               <option value="de-DE">Deutsch</option>
             </datalist>
           </label>
           <label class="field">
             <span>Ещё языки</span>
-            <input id="set-extra-languages" list="languages" placeholder="he-IL" autocomplete="off">
+            <input id="set-extra-languages" list="languages" placeholder="en-US" autocomplete="off">
           </label>
           <label class="field tunable">
             <span>Голос</span>
@@ -196,8 +195,8 @@
             <input id="set-model" spellcheck="false">
           </label>
           <label class="field span2" id="wake-field">
-            <span>Ключевые слова <em>— через запятую, можно на иврите: «антон, אנטון»</em></span>
-            <input id="set-wake" spellcheck="false" placeholder="антон" autocomplete="off">
+            <span>Ключевые слова <em>— через запятую, например «маруся»</em></span>
+            <input id="set-wake" spellcheck="false" placeholder="маруся" autocomplete="off">
             <small class="hint" id="wake-hint"></small>
           </label>
           <div class="field span2" id="kws-field">
@@ -209,6 +208,22 @@
               <span id="kws-file-name"></span>
               <button type="button" class="btn tonal" id="kws-upload-btn">Загрузить model.bin</button>
             </div>
+          </div>
+          <div class="field span2" id="telemetry-field">
+            <span>Телеметрия <em>— открытая статистика проекта</em></span>
+            <label class="kws-check"><input type="checkbox" id="set-telemetry"> Включить телеметрию? Она полностью анонимна и не обязательна. Собираются только данные для статистики: модель колонки, версии сервера и агента, типы ИИ/речи/KWS и ID плагинов из каталога — без ошибок, фраз и личных данных.</label>
+            <div class="kws-file-row">
+              <button type="button" class="btn outlined small" id="telemetry-preview-btn">Показать отправляемые данные</button>
+            </div>
+            <pre id="telemetry-preview" class="telemetry-preview" hidden></pre>
+          </div>
+          <div class="field span2" id="metrics-field">
+            <span>Метрики Prometheus (<code>/metrics</code>) <em>— для Grafana, VictoriaMetrics, OpenTelemetry</em></span>
+            <label class="kws-check"><input type="checkbox" id="set-metrics"> Включить эндпоинт <code>/metrics</code> (тайминги ответов, TTFT/TTFA, ошибки, нагрузка колонок и метрики плагинов)</label>
+            <label class="field" style="margin-top:6px">
+              <span>Токен доступа <code>Bearer</code> <em>— необязательно</em></span>
+              <input id="set-metrics-token" type="password" autocomplete="new-password" placeholder="Пусто — /metrics открыт в локальной сети">
+            </label>
           </div>
         </div>
 
@@ -316,6 +331,10 @@
             <span>Распознавание и синтез речи <em>— текстовой модели нужен «слух» и «голос»</em></span>
             <select id="prov-speech"></select>
           </label>
+          <label class="field span2" id="prov-fallback-tts-field">
+            <span>Запасной синтез речи <em>— если основной TTS недоступен</em></span>
+            <select id="prov-fallback-tts"></select>
+          </label>
         </div>
         <p id="prov-error" class="error" hidden></p>
         <div class="actions">
@@ -338,6 +357,7 @@
       <span class="badge" data-f="version" hidden></span>
     </div>
     <dl class="facts" data-f="facts"></dl>
+    <div class="device-telemetry" data-f="telemetry" hidden></div>
     <div class="row">
       <button class="btn tonal small" data-act="forget">Забыть разговор</button>
       <button class="btn text small" data-act="refresh">Обновить состояние</button>
@@ -517,11 +537,11 @@
       </label>
       <label class="field">
         <span>Город <em>— для погоды и времени</em></span>
-        <input data-f="p-location" maxlength="120" placeholder="Например, Хайфа" autocomplete="off">
+        <input data-f="p-location" maxlength="120" placeholder="Например, Москва" autocomplete="off">
       </label>
       <label class="field">
         <span>Часовой пояс</span>
-        <input data-f="p-timezone" list="timezones" placeholder="Asia/Jerusalem" autocomplete="off">
+        <input data-f="p-timezone" list="timezones" placeholder="UTC" autocomplete="off">
       </label>
       <label class="field">
         <span>Язык речи</span>
@@ -529,7 +549,7 @@
       </label>
       <label class="field span2">
         <span>Ещё языки <em>— через запятую</em></span>
-        <input data-f="p-extra" list="languages" placeholder="he-IL, en-US" autocomplete="off">
+        <input data-f="p-extra" list="languages" placeholder="en-US, de-DE" autocomplete="off">
       </label>
       <label class="field span2">
         <span>Токен колонки <em>— MARUSYA_AUTH_TOKEN на этой колонке; с ним она может подключиться только под своим ID</em></span>

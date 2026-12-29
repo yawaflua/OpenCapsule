@@ -11,10 +11,11 @@ SDK:
 | Язык | Где | Подключение |
 |---|---|---|
 | Go | [pkg/pluginsdk](../pkg/pluginsdk) | `import "github.com/yawaflua/marusya-gemini/pkg/pluginsdk"` |
+| Rust | [sdk/rust](rust) | `marusya-plugin-sdk = { path = ".../sdk/rust" }` |
 | C++17 | [cpp/marusya_plugin.hpp](cpp/marusya_plugin.hpp) | один заголовок, без зависимостей, `-pthread` |
 | Python 3.8+ | [python/marusya_plugin.py](python/marusya_plugin.py) | положить файл рядом с плагином |
 
-Go и Python SDK умеют всё, что описано ниже. C++ SDK умеет то, что работает на обеих сторонах
+Go, Rust и Python SDK умеют всё, что описано ниже. C++ SDK умеет то, что работает на обеих сторонах
 (функции, события, `host.command`, `plugin.send`, `log`): серверных возможностей из раздела
 [«Только на сервере»](#только-на-сервере-модель-речь-http-инструкции) в нём пока нет.
 
@@ -82,7 +83,7 @@ Go и Python SDK умеют всё, что описано ниже. C++ SDK ум
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"tool.call","params":{"name":"roll_dice","args":{"count":2},
-  "device":{"id":"kitchen","language":"ru-RU","location":"Ashdod","timezone":"Asia/Jerusalem"}}}
+  "device":{"id":"kitchen","language":"ru-RU","location":"London","timezone":"UTC"}}}
 ```
 
 **`event`** (уведомление) — `{"kind":"turn","device":"kitchen","data":{...}}`.
@@ -115,6 +116,7 @@ Go и Python SDK умеют всё, что описано ниже. C++ SDK ум
 | `host.request` | `{"device":"kitchen","text":"Какая погода?"}` | — | сервер |
 | `host.instructions` | `{"text":"Отвечай как пират."}` | — | сервер |
 | `provider.output` (уведомление) | `{"session":"...","text":"часть ответа"}` | — | сервер |
+| `metrics.report` (уведомление) | `{"name":"flips_total","kind":"counter","value":1,"labels":{"side":"орёл"},"help":"..."}` | — | сервер |
 
 - `host.command` выполняет действие колонки, перечисленное в её `hello.capabilities`
   (`internal/models/command.go`): `volume.set`, `media.control`, `media.play_search`,
@@ -219,6 +221,13 @@ Go и Python SDK умеют всё, что описано ниже. C++ SDK ум
 | провайдер | `p.Provider(spec, ProviderHandler{Turn, Close})`, `turn.Write(text)` | `@plugin.provider(name, label, close=fn)`, `turn.write(text)` |
 | речь | `p.Speech(spec, SpeechHandler{Synthesize, Transcribe})` | `@plugin.synthesizer(...)`, `@plugin.transcriber(...)`, `plugin.set_speech(...)` |
 | HTTP | `p.HTTP(http.Handler, public)` | `@plugin.http(public=False)` |
+| метрики (`/metrics`) | `p.MetricInc`, `p.MetricSet`, `p.MetricObserve` | `plugin.metric_inc`, `plugin.metric_set`, `plugin.metric_observe` |
+
+В Rust SDK для метрик доступны `host.metric_inc`, `host.metric_set` и `host.metric_observe`.
+Метрики экспортируются на `/metrics` с префиксом `marusya_plugin_<id>_<name>` (поддерживаются
+типы `counter`, `gauge` и `histogram`, лимит — 128 серий на плагин). Минимальный пример см. в
+`examples/plugins/coin/coin.py`, расширенный (скорость стрима, тайминги, ошибки) — в
+`examples/plugins/nikgob/bridge.go`.
 
 В Go обработчик HTTP — обычный `http.Handler`. В Python функция получает `HTTPRequest` (`method`,
 `path`, `query`, `headers`, `body`, `arg()`, `json()`) и возвращает строку (HTML), dict/list
@@ -241,6 +250,8 @@ Go и Python SDK умеют всё, что описано ниже. C++ SDK ум
 ```sh
 # Go
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o my-plugin .
+# Rust (статическая сборка под musl)
+cargo build --release --target aarch64-unknown-linux-musl
 # C++
 aarch64-linux-gnu-g++ -std=c++17 -O2 -pthread -static -I sdk/cpp plugin.cpp -o my-plugin
 ```

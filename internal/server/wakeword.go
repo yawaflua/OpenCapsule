@@ -171,6 +171,11 @@ func (d *deviceSession) onWakeWord(det wake.Detection) {
 		return
 	}
 	d.log.Info("wake word heard", "keyword", det.Keyword, "engine", det.Engine, "score", det.Score)
+	src := det.Engine
+	if src == "" {
+		src = "server"
+	}
+	d.srv.metrics.RecordWake(d.hello.DeviceID, src)
 	d.srv.events.publish(Event{Kind: EventWake, Session: d.id, Device: d.hello.DeviceID, Name: det.Keyword,
 		Result: map[string]any{"engine": det.Engine, "score": det.Score}})
 	d.send(&models.Message{Type: models.TypeWake, Wake: &models.Wake{Keyword: det.Keyword}})

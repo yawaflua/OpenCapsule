@@ -33,7 +33,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -70,33 +69,37 @@ import (
 var version = "dev"
 
 var (
-	listen     = flag.String("listen", config.Env("MARUSYA_LISTEN", ":8080"), "HTTP listen address.")
-	tlsCert    = flag.String("tls_cert", "", "TLS certificate file. Enables HTTPS/WSS together with -tls_key.")
-	tlsKey     = flag.String("tls_key", "", "TLS private key file.")
-	authToken  = flag.String("auth_token", config.Env("MARUSYA_AUTH_TOKEN", ""), "Bearer token devices must present. Empty disables auth.")
-	panelPass  = flag.String("panel_password", config.Env("MARUSYA_PANEL_PASSWORD", ""), "Password of the web panel at /panel/. Empty disables the panel.")
-	wakeURL    = flag.String("wake_url", config.Env("MARUSYA_WAKE_URL", ""), "WebSocket URL of the wake word spotter (deploy/wake), e.g. ws://marusya-wake:2700. Empty leaves the wake word to the speakers.")
-	wakeWords  = flag.String("wake_words", config.Env("MARUSYA_WAKE_WORDS", ""), `Comma separated wake words spotted on the server, e.g. "антон, אנטון". Changeable in the web panel.`)
-	kwsEnabled = flag.Bool("kws_enabled", config.EnvBool("MARUSYA_KWS_ENABLED", false), "Spot the wake word on the speaker (on-device kws): serve the spotter binary from -agent_dir and the panel-uploaded model, and do not stream idle audio from devices. Changeable in the web panel.")
-	kwsModel   = flag.String("kws_model_file", config.Env("MARUSYA_KWS_MODEL_FILE", "/data/kws/model.bin"), "File holding the panel-uploaded on-device wake word model, served at /v1/kws/model.")
-	haURL      = flag.String("ha_url", config.Env("MARUSYA_HA_URL", ""), "Home Assistant URL, e.g. http://homeassistant.local:8123: enables the home_find and home_control skills.")
-	haToken    = flag.String("ha_token", config.Env("MARUSYA_HA_TOKEN", ""), "Home Assistant long-lived access token.")
-	haDomains  = flag.String("ha_domains", config.Env("MARUSYA_HA_DOMAINS", ""), "Comma separated entity domains that may be controlled by voice; empty: lights, switches, covers, climate, media players, scenes, scripts... (no locks or alarms).")
-	yaToken    = flag.String("yandex_token", config.Env("MARUSYA_YA_TOKEN", ""), "Yandex Smart Home OAuth token with iot:view and iot:control: enables the yandex_home_find, yandex_home_control and yandex_home_scene skills.")
-	spID       = flag.String("spotify_client_id", config.Env("MARUSYA_SPOTIFY_CLIENT_ID", ""), "Client ID of a Spotify app (developer.spotify.com): enables the spotify_play skill. The server only searches; speakers play in spotifyd, signed in to their owner's Premium account.")
-	spSecret   = flag.String("spotify_client_secret", config.Env("MARUSYA_SPOTIFY_CLIENT_SECRET", ""), "Client secret of the Spotify app.")
-	spMarket   = flag.String("spotify_market", config.Env("MARUSYA_SPOTIFY_MARKET", ""), "ISO country code, e.g. IL: find only music playable there. Empty searches every country.")
-	profiles   = flag.String("profiles_file", config.Env("MARUSYA_PROFILES_FILE", ""), "JSON file with per-speaker profiles (region, languages, own token), editable in the web panel. Empty keeps them in memory.")
-	mediaOn    = flag.Bool("media", config.EnvBool("MARUSYA_MEDIA", true), "Let speakers play YouTube and other sites (GET /v1/media). Needs yt-dlp and ffmpeg on the server.")
-	ytdlpArgs  = flag.String("ytdlp_args", config.Env("MARUSYA_YTDLP_ARGS", ""), `Extra yt-dlp arguments, e.g. "--js-runtimes node" or "--cookies /data/cookies.txt".`)
-	alarmsFile = flag.String("alarms_file", config.Env("MARUSYA_ALARMS_FILE", ""), "JSON file with the alarms and timers of the speakers. Empty keeps them in memory.")
-	proxyAddr  = flag.String("proxy", config.Env("MARUSYA_PROXY", ""), `Proxy for the outgoing requests of the server (Gemini, Claude, Spotify, Open-Meteo, Home Assistant, yt-dlp): http://host:3128, https://user:pass@host, socks5://host:1080 or socks5h://host:1080. Empty uses $HTTPS_PROXY / $HTTP_PROXY.`)
-	gemProxy   = flag.String("gemini_proxy", config.Env("MARUSYA_GEMINI_PROXY", ""), `Proxy for Gemini only (REST and Live API), overriding -proxy; "direct" connects Gemini without a proxy. Empty uses -proxy.`)
-	noProxy    = flag.String("no_proxy", config.Env("MARUSYA_NO_PROXY", netproxy.DefaultNoProxy), "Comma separated hosts, .domains and CIDR ranges reached without -proxy / -gemini_proxy. Loopback and single-label hosts (Docker services) are always direct.")
-	pluginsDir = flag.String("plugins_dir", config.Env("MARUSYA_PLUGINS_DIR", ""), "Directory of server plugins, one subdirectory with a plugin.json each (see pkg/pluginsdk). Empty disables plugins.")
-	catalogURL = flag.String("plugin_registry", config.Env("MARUSYA_PLUGIN_REGISTRY", "https://marusya.ywfl.dev"), "Address of the plugin catalog searched in the panel; plugins install from it into -plugins_dir after a SHA-512 check. Empty hides the catalog.")
-	provFile   = flag.String("providers_file", config.Env("MARUSYA_PROVIDERS_FILE", ""), "File that keeps the model providers added in the web panel (with their API keys) across restarts. Empty keeps them in memory.")
-	settings   = flag.String("settings_file", config.Env("MARUSYA_SETTINGS_FILE", ""), "File that keeps the settings changed in the web panel across restarts. Empty keeps them in memory.")
+	listen       = flag.String("listen", config.Env("MARUSYA_LISTEN", ":8080"), "HTTP listen address.")
+	tlsCert      = flag.String("tls_cert", "", "TLS certificate file. Enables HTTPS/WSS together with -tls_key.")
+	tlsKey       = flag.String("tls_key", "", "TLS private key file.")
+	authToken    = flag.String("auth_token", config.Env("MARUSYA_AUTH_TOKEN", ""), "Bearer token devices must present. Empty disables auth.")
+	panelPass    = flag.String("panel_password", config.Env("MARUSYA_PANEL_PASSWORD", ""), "Password of the web panel at /panel/. Empty disables the panel.")
+	wakeURL      = flag.String("wake_url", config.Env("MARUSYA_WAKE_URL", ""), "WebSocket URL of the wake word spotter (deploy/wake), e.g. ws://marusya-wake:2700. Empty leaves the wake word to the speakers.")
+	wakeWords    = flag.String("wake_words", config.Env("MARUSYA_WAKE_WORDS", ""), `Comma separated wake words spotted on the server, e.g. "маруся". Changeable in the web panel.`)
+	kwsEnabled   = flag.Bool("kws_enabled", config.EnvBool("MARUSYA_KWS_ENABLED", false), "Spot the wake word on the speaker (on-device kws): serve the spotter binary from -agent_dir and the panel-uploaded model, and do not stream idle audio from devices. Changeable in the web panel.")
+	kwsModel     = flag.String("kws_model_file", config.Env("MARUSYA_KWS_MODEL_FILE", "/data/kws/model.bin"), "File holding the panel-uploaded on-device wake word model, served at /v1/kws/model.")
+	haURL        = flag.String("ha_url", config.Env("MARUSYA_HA_URL", ""), "Home Assistant URL, e.g. http://homeassistant.local:8123: enables the home_find and home_control skills.")
+	haToken      = flag.String("ha_token", config.Env("MARUSYA_HA_TOKEN", ""), "Home Assistant long-lived access token.")
+	haDomains    = flag.String("ha_domains", config.Env("MARUSYA_HA_DOMAINS", ""), "Comma separated entity domains that may be controlled by voice; empty: lights, switches, covers, climate, media players, scenes, scripts... (no locks or alarms).")
+	yaToken      = flag.String("yandex_token", config.Env("MARUSYA_YA_TOKEN", ""), "Yandex Smart Home OAuth token with iot:view and iot:control: enables the yandex_home_find, yandex_home_control and yandex_home_scene skills.")
+	spID         = flag.String("spotify_client_id", config.Env("MARUSYA_SPOTIFY_CLIENT_ID", ""), "Client ID of a Spotify app (developer.spotify.com): enables the spotify_play skill. The server only searches; speakers play in spotifyd, signed in to their owner's Premium account.")
+	spSecret     = flag.String("spotify_client_secret", config.Env("MARUSYA_SPOTIFY_CLIENT_SECRET", ""), "Client secret of the Spotify app.")
+	spMarket     = flag.String("spotify_market", config.Env("MARUSYA_SPOTIFY_MARKET", ""), "ISO country code, e.g. IL: find only music playable there. Empty searches every country.")
+	profiles     = flag.String("profiles_file", config.Env("MARUSYA_PROFILES_FILE", ""), "JSON file with per-speaker profiles (region, languages, own token), editable in the web panel. Empty keeps them in memory.")
+	mediaOn      = flag.Bool("media", config.EnvBool("MARUSYA_MEDIA", true), "Let speakers play YouTube and other sites (GET /v1/media). Needs yt-dlp and ffmpeg on the server.")
+	ytdlpArgs    = flag.String("ytdlp_args", config.Env("MARUSYA_YTDLP_ARGS", ""), `Extra yt-dlp arguments, e.g. "--js-runtimes node" or "--cookies /data/cookies.txt".`)
+	alarmsFile   = flag.String("alarms_file", config.Env("MARUSYA_ALARMS_FILE", ""), "JSON file with the alarms and timers of the speakers. Empty keeps them in memory.")
+	proxyAddr    = flag.String("proxy", config.Env("MARUSYA_PROXY", ""), `Proxy for the outgoing requests of the server (Gemini, Claude, Spotify, Open-Meteo, Home Assistant, yt-dlp): http://host:3128, https://user:pass@host, socks5://host:1080 or socks5h://host:1080. Empty uses $HTTPS_PROXY / $HTTP_PROXY.`)
+	gemProxy     = flag.String("gemini_proxy", config.Env("MARUSYA_GEMINI_PROXY", ""), `Proxy for Gemini only (REST and Live API), overriding -proxy; "direct" connects Gemini without a proxy. Empty uses -proxy.`)
+	noProxy      = flag.String("no_proxy", config.Env("MARUSYA_NO_PROXY", netproxy.DefaultNoProxy), "Comma separated hosts, .domains and CIDR ranges reached without -proxy / -gemini_proxy. Loopback and single-label hosts (Docker services) are always direct.")
+	pluginsDir   = flag.String("plugins_dir", config.Env("MARUSYA_PLUGINS_DIR", ""), "Directory of server plugins, one subdirectory with a plugin.json each (see pkg/pluginsdk). Empty disables plugins.")
+	catalogURL   = flag.String("plugin_registry", config.Env("MARUSYA_PLUGIN_REGISTRY", "https://marusya.ywfl.dev"), "Address of the plugin catalog searched in the panel; plugins install from it into -plugins_dir after a SHA-512 check. Empty hides the catalog.")
+	provFile     = flag.String("providers_file", config.Env("MARUSYA_PROVIDERS_FILE", ""), "File that keeps the model providers added in the web panel (with their API keys) across restarts. Empty keeps them in memory.")
+	settings     = flag.String("settings_file", config.Env("MARUSYA_SETTINGS_FILE", ""), "File that keeps the settings changed in the web panel across restarts. Empty keeps them in memory.")
+	telemetryOn  = flag.Bool("telemetry", config.EnvBool("MARUSYA_TELEMETRY", true), "Send anonymous daily usage stats (speaker hardware, versions, provider/KWS types, catalog plugin IDs; no errors or personal data) to -telemetry_url. Changeable in the web panel.")
+	telemetryURL = flag.String("telemetry_url", config.Env("MARUSYA_TELEMETRY_URL", ""), "Telemetry collector URL; empty defaults to <plugin_registry>/v1/telemetry.")
+	metricsOn    = flag.Bool("metrics", config.EnvBool("MARUSYA_METRICS", false), "Expose Prometheus metrics at GET /metrics. Changeable in the web panel.")
+	metricsToken = flag.String("metrics_token", config.Env("MARUSYA_METRICS_TOKEN", ""), "Optional Bearer token protecting GET /metrics. Empty allows unauthenticated LAN scrapes.")
 
 	providerName = flag.String("provider", config.Env("MARUSYA_PROVIDER", "gemini"), `Model backend at startup: "gemini" (Live API, speech to speech), "openai-realtime" (OpenAI Realtime API, speech to speech), "openai" (OpenAI compatible chat + OpenAI speech recognition/TTS), "claude" (Claude + Gemini speech recognition/TTS) or "echo" (loopback, for testing). More providers can be added and switched in the web panel.`)
 	openaiKey    = flag.String("openai_api_key", "", "OpenAI API key. Defaults to $OPENAI_API_KEY.")
@@ -115,16 +118,17 @@ var (
 	sttModel     = flag.String("stt_model", config.Env("MARUSYA_STT_MODEL", geminispeech.DefaultSTTModel), "Gemini model that transcribes speech for -provider claude.")
 	ttsModel     = flag.String("tts_model", config.Env("MARUSYA_TTS_MODEL", geminispeech.DefaultTTSModel), "Gemini TTS model that speaks replies for -provider claude.")
 	askTTS       = flag.String("ask_tts", config.Env("MARUSYA_ASK_TTS", "live"), `How announcements (/v1/ask) are spoken: "live" (a Live API model reads the text, Live quota) or "tts" (the -tts_model, small daily quota on the free tier).`)
+	fallbackTTS  = flag.String("fallback_tts", config.Env("MARUSYA_FALLBACK_TTS", ""), `Backup TTS used when primary speech synthesis fails (and for offline /v1/ask announcements without Gemini), e.g. "plugin:sanotts/sanotts" or a provider ID.`)
 	googleSearch = flag.Bool("google_search", config.EnvBool("GEMINI_GOOGLE_SEARCH", true), "Ground answers with Google Search.")
 
 	language       = flag.String("language", config.Env("MARUSYA_LANGUAGE", "ru-RU"), "Default speech language (BCP-47).")
-	extraLanguages = flag.String("extra_languages", config.Env("MARUSYA_EXTRA_LANGUAGES", ""), `Other languages users speak, comma separated BCP-47 codes, e.g. "he-IL" (recognition hints).`)
+	extraLanguages = flag.String("extra_languages", config.Env("MARUSYA_EXTRA_LANGUAGES", ""), `Other languages users speak, comma separated BCP-47 codes, e.g. "en-US" (recognition hints).`)
 	promptFile     = flag.String("system_prompt_file", "", "File with a custom system instruction.")
 	idleTimeout    = flag.Duration("idle_timeout", config.EnvDuration("MARUSYA_IDLE_TIMEOUT", 2*time.Minute), "Keep the model session (and conversation context) open this long after the last turn.")
 	cmdTimeout     = flag.Duration("command_timeout", 30*time.Second, "How long a device may take to execute a command.")
 	agentDir       = flag.String("agent_dir", config.Env("MARUSYA_AGENT_DIR", ""), `Directory with agent binaries (marusya-agent-linux-<arch>) served at /v1/agent/<arch>. Empty disables.`)
-	defLocation    = flag.String("default_location", config.Env("MARUSYA_DEFAULT_LOCATION", ""), `Speaker location for devices that do not report one, e.g. "Ашдод".`)
-	defTimeZone    = flag.String("default_timezone", config.Env("MARUSYA_DEFAULT_TIMEZONE", localZone()), "IANA time zone for devices that do not report one. Defaults to this machine's zone.")
+	defLocation    = flag.String("default_location", config.Env("MARUSYA_DEFAULT_LOCATION", ""), `Speaker location for devices that do not report one, e.g. "Москва".`)
+	defTimeZone    = flag.String("default_timezone", config.Env("MARUSYA_DEFAULT_TIMEZONE", "UTC"), `IANA time zone for devices that do not report one, e.g. "UTC".`)
 	vadMode        = flag.String("vad", config.Env("MARUSYA_VAD", "server"), `End-of-speech detection: "server" (the model, robust) or "device" (the speaker's energy endpointer).`)
 	enSkills       = flag.Bool("skills", config.EnvBool("MARUSYA_SKILLS", true), "Enable server-side skills: time_now and weather_forecast (Open-Meteo, no key needed).")
 	healthcheck    = flag.Bool("healthcheck", false, "Probe /healthz of the server at -listen and exit 0 if it is healthy (for container health checks).")
@@ -175,13 +179,27 @@ func run() error {
 		websocket.DefaultDialer.NetDialContext = gpx.DialContext
 	}
 
+	// Plugins may implement model providers and speech; the server hands
+	// its plugin manager over once it creates it.
+	backends := &plugin.Backends{Logger: log}
+	var fallbackSyn speech.Synthesizer
+	if fb := strings.TrimSpace(*fallbackTTS); strings.HasPrefix(fb, registry.SpeechPlugin) && *pluginsDir != "" {
+		if ps, err := backends.Speech(strings.TrimPrefix(fb, registry.SpeechPlugin), nil, nil); err != nil {
+			log.Warn("invalid -fallback_tts", "fallback_tts", fb, "err", err)
+		} else {
+			fallbackSyn = ps
+			log.Info("fallback TTS configured", "fallback_tts", fb)
+		}
+	}
+
 	sp := newSpeech(ctx, gpx, log)
-	p, err := newProvider(ctx, sp, gpx, px, log)
+	p, err := newProvider(ctx, sp, fallbackSyn, gpx, px, log)
 	if err != nil {
 		return err
 	}
 	bo := registry.BuildOptions{
-		GeminiAPIKey: *apiKey, GoogleSearch: *googleSearch, ClaudeEffort: *claudeEffort, Logger: log,
+		GeminiAPIKey: *apiKey, GoogleSearch: *googleSearch, ClaudeEffort: *claudeEffort,
+		FallbackTTS: strings.TrimSpace(*fallbackTTS), Logger: log,
 	}
 	if px != nil {
 		bo.HTTPClient = px.Client(0)
@@ -189,9 +207,6 @@ func run() error {
 	if gpx != nil {
 		bo.GeminiTransport = gpx.Transport()
 	}
-	// Plugins may implement model providers and speech; the server hands
-	// its plugin manager over once it creates it.
-	backends := &plugin.Backends{Logger: log}
 	if *pluginsDir != "" {
 		bo.Plugins = pluginBackends{backends}
 	}
@@ -254,6 +269,11 @@ func run() error {
 		log.Info("Spotify skill enabled", "market", cmp.Or(*spMarket, "any"))
 	}
 
+	tURL := strings.TrimSpace(*telemetryURL)
+	if tURL == "" && strings.TrimSpace(*catalogURL) != "" {
+		tURL = strings.TrimRight(strings.TrimSpace(*catalogURL), "/") + "/v1/telemetry"
+	}
+
 	cfg := server.Config{
 		Providers:         reg,
 		ProvidersFile:     *provFile,
@@ -280,6 +300,10 @@ func run() error {
 		SettingsFile:      *settings,
 		ProfilesFile:      *profiles,
 		AlarmsFile:        *alarmsFile,
+		TelemetryEnabled:  *telemetryOn,
+		TelemetryURL:      tURL,
+		MetricsEnabled:    *metricsOn,
+		MetricsToken:      *metricsToken,
 		Version:           version,
 		Logger:            log,
 	}
@@ -297,6 +321,9 @@ func run() error {
 			os.Exit(2)
 		}
 	}
+	if fallbackSyn != nil {
+		cfg.Synthesizer = speech.NewFallback(cfg.Synthesizer, fallbackSyn, log)
+	}
 	if *mediaOn {
 		src := &ytdlp.Source{Args: ytdlpProxyArgs(px, strings.Fields(*ytdlpArgs)), Logger: log}
 		if err := src.Available(); err != nil {
@@ -308,6 +335,16 @@ func run() error {
 	}
 	srv := server.New(cfg)
 	srv.StartPlugins(ctx)
+	srv.StartTelemetry(ctx)
+	if srv.Settings().TelemetryEnabled && tURL != "" {
+		fmt.Fprintf(os.Stderr, "\n======================================================================\n"+
+			"ВКЛЮЧЕНА ТЕЛЕМЕТРИЯ. ВЫКЛЮЧИТЬ МОЖНО ВОТ ТАК:\n"+
+			"  MARUSYA_TELEMETRY=false (или флаг -telemetry=false)\n"+
+			"  или в веб-панели → Настройки → Телеметрия.\n"+
+			"Отправляются только анонимные агрегаты (модель колонки, версии,\n"+
+			"типы ИИ/KWS, ID плагинов из каталога; без ошибок и личных данных).\n"+
+			"======================================================================\n\n")
+	}
 	hs := &http.Server{
 		Addr:              *listen,
 		Handler:           srv,
@@ -366,7 +403,7 @@ func newSpeech(ctx context.Context, gpx *netproxy.Proxy, log *slog.Logger) *gemi
 	return sp
 }
 
-func newProvider(ctx context.Context, sp *geminispeech.Speech, gpx, px *netproxy.Proxy, log *slog.Logger) (provider.Provider, error) {
+func newProvider(ctx context.Context, sp *geminispeech.Speech, fallbackSyn speech.Synthesizer, gpx, px *netproxy.Proxy, log *slog.Logger) (provider.Provider, error) {
 	switch *providerName {
 	case "gemini":
 		cfg := gemini.Config{
@@ -392,7 +429,7 @@ func newProvider(ctx context.Context, sp *geminispeech.Speech, gpx, px *netproxy
 			Effort:      *claudeEffort,
 			WebSearch:   *googleSearch,
 			Recognizer:  sp,
-			Synthesizer: sp,
+			Synthesizer: speech.NewFallback(sp, fallbackSyn, log),
 			Logger:      log,
 		}
 		if px != nil {
@@ -415,7 +452,8 @@ func newProvider(ctx context.Context, sp *geminispeech.Speech, gpx, px *netproxy
 			cfg.HTTPClient = px.Client(0)
 		}
 		osp := openaispeech.New(scfg)
-		cfg.Recognizer, cfg.Synthesizer = osp, osp
+		cfg.Recognizer = osp
+		cfg.Synthesizer = speech.NewFallback(osp, fallbackSyn, log)
 		return openaichat.New(cfg)
 	case "echo":
 		return echo.Provider{}, nil
@@ -441,19 +479,6 @@ func ytdlpProxyArgs(px *netproxy.Proxy, args []string) []string {
 		addr = u.String()
 	}
 	return append([]string{"--proxy", addr}, args...)
-}
-
-// localZone returns the IANA name of this machine's time zone, if known.
-func localZone() string {
-	if tz := os.Getenv("TZ"); tz != "" {
-		return strings.TrimPrefix(tz, ":")
-	}
-	if p, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
-		if i := strings.LastIndex(p, "zoneinfo/"); i >= 0 {
-			return p[i+len("zoneinfo/"):]
-		}
-	}
-	return ""
 }
 
 // checkHealth probes the local server's /healthz endpoint.

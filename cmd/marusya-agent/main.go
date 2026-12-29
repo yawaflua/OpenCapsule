@@ -84,7 +84,7 @@ var (
 	deviceID  = flag.String("device_id", config.Env("MARUSYA_DEVICE_ID", ""), "Device identifier. Defaults to the hostname.")
 	language  = flag.String("language", config.Env("MARUSYA_LANGUAGE", "ru-RU"), "Speech language (BCP-47).")
 	location  = flag.String("location", config.Env("MARUSYA_LOCATION", ""), `Where the speaker is, e.g. "Ашдод" (time and weather). Empty uses the server default.`)
-	timezone  = flag.String("timezone", config.Env("MARUSYA_TIMEZONE", ""), `IANA time zone of the speaker, e.g. "Asia/Jerusalem". Empty uses the server default.`)
+	timezone  = flag.String("timezone", config.Env("MARUSYA_TIMEZONE", ""), `IANA time zone of the speaker, e.g. "UTC". Empty uses the server default.`)
 
 	captureDevice  = flag.String("capture_device", config.Env("MARUSYA_CAPTURE_DEVICE", "default"), "ALSA capture PCM.")
 	playbackDevice = flag.String("playback_device", config.Env("MARUSYA_PLAYBACK_DEVICE", "default"), "ALSA playback PCM.")

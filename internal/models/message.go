@@ -91,6 +91,11 @@ const TypePlugin MessageType = "plugin"
 // [FeatureCatalogPlugins].
 const TypeCatalogPlugins MessageType = "catalog_plugins"
 
+// TypeStats carries a periodic snapshot of speaker resource usage (CPU,
+// memory, tmpfs, temperature, Wi-Fi). Sent only by devices announcing
+// [FeatureStats].
+const TypeStats MessageType = "stats"
+
 // Feature names an optional protocol extension supported by the device.
 type Feature string
 
@@ -126,6 +131,10 @@ const FeatureTurnMedia Feature = "turn_media"
 // and run the on-device keyword spotter from the server.
 const FeatureOnDeviceKWS Feature = "on_device_kws"
 
+// FeatureStats means the device reports [Hello.Hardware] and sends periodic
+// [TypeStats] resource snapshots.
+const FeatureStats Feature = "stats"
+
 // Message is the envelope of every JSON text frame.
 //
 // Exactly one payload field matching Type is expected to be set.
@@ -149,6 +158,7 @@ type Message struct {
 	Plugin        *PluginMessage `json:"plugin,omitempty"`
 
 	CatalogPlugins *CatalogPlugins `json:"catalog_plugins,omitempty"`
+	Stats          *DeviceStats    `json:"stats,omitempty"`
 
 	// Media is the media player at the start of the turn, sent with
 	// [TypeTurnStart] by devices announcing [FeatureTurnMedia]. Music the
@@ -254,10 +264,10 @@ type Hello struct {
 	Capabilities []Action `json:"capabilities,omitempty"`
 	// Language is a BCP-47 language code, e.g. "ru-RU".
 	Language string `json:"language,omitempty"`
-	// Location is where the speaker is, e.g. "Ashdod". Used for the time
+	// Location is where the speaker is, e.g. "London". Used for the time
 	// and the weather.
 	Location string `json:"location,omitempty"`
-	// TimeZone is the IANA time zone of the speaker, e.g. "Asia/Jerusalem".
+	// TimeZone is the IANA time zone of the speaker, e.g. "UTC".
 	TimeZone string `json:"timezone,omitempty"`
 	// Features lists the optional protocol extensions the device supports.
 	Features []Feature `json:"features,omitempty"`
@@ -269,6 +279,34 @@ type Hello struct {
 	// AutoUpdate reports that the agent downloads the server's agent binary
 	// on every connection and restarts into it.
 	AutoUpdate bool `json:"auto_update,omitempty"`
+	// Hardware describes the speaker's board, SoC, architecture and kernel.
+	Hardware *HardwareInfo `json:"hardware,omitempty"`
+}
+
+// HardwareInfo identifies the speaker hardware for diagnostics and anonymous
+// telemetry (all fields are optional and omitted by older agents).
+type HardwareInfo struct {
+	Model  string `json:"model,omitempty"`
+	Board  string `json:"board,omitempty"`
+	SoC    string `json:"soc,omitempty"`
+	Arch   string `json:"arch,omitempty"`
+	Kernel string `json:"kernel,omitempty"`
+}
+
+// DeviceStats is one periodic snapshot of speaker resource utilization.
+type DeviceStats struct {
+	CPUPercent      float64 `json:"cpu_percent"`
+	Load1           float64 `json:"load1,omitempty"`
+	MemTotalBytes   uint64  `json:"mem_total_bytes,omitempty"`
+	MemAvailBytes   uint64  `json:"mem_avail_bytes,omitempty"`
+	AgentRSSBytes   uint64  `json:"agent_rss_bytes,omitempty"`
+	TmpfsTotalBytes uint64  `json:"tmpfs_total_bytes,omitempty"`
+	TmpfsUsedBytes  uint64  `json:"tmpfs_used_bytes,omitempty"`
+	TempC           float64 `json:"temp_c,omitempty"`
+	HasTemp         bool    `json:"has_temp,omitempty"`
+	UptimeSec       float64 `json:"uptime_sec,omitempty"`
+	WifiRSSIDBm     int     `json:"wifi_rssi_dbm,omitempty"`
+	HasWifi         bool    `json:"has_wifi,omitempty"`
 }
 
 // Ready is sent by the server once the device is accepted.
@@ -364,6 +402,8 @@ func (m *Message) Validate() error {
 		ok = m.Plugin != nil && m.Plugin.Plugin != ""
 	case TypeCatalogPlugins:
 		ok = m.CatalogPlugins != nil
+	case TypeStats:
+		ok = m.Stats != nil
 	case TypeTurnStart, TypeTurnEnd, TypeTurnCancel, TypeInterrupted, TypeTurnComplete, TypeListenEnd, TypeRemoteTurn:
 		ok = true
 	default:

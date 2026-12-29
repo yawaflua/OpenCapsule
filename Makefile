@@ -5,12 +5,12 @@ BIN        := bin
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS    := -s -w -X main.version=$(VERSION)
 AGENT_ARCH ?= arm64
-DEVICE     ?= root@192.168.31.190
+DEVICE     ?= root@192.168.1.50
 # Writable directory on the speaker. The stock rootfs is a full read-only
 # ubifs, so the default is tmpfs (wiped on reboot).
 DEVICE_DIR ?= /tmp/marusya
-# Server endpoint as seen from the speaker, e.g. ws://192.168.31.10:8080/v1/stream
-SERVER     ?= ws://192.168.31.102:8080/v1/stream
+# Server endpoint as seen from the speaker, e.g. ws://192.168.1.10:8080/v1/stream
+SERVER     ?= ws://192.168.1.10:8080/v1/stream
 TOKEN      ?= secret
 
 .PHONY: all agent server test vet fmt clean deploy-agent push-agent try-agent docker
@@ -38,7 +38,7 @@ fmt:
 ## deploy-agent: install the OpenRC service on the speaker (~2 KB of flash).
 ## The service downloads the agent from marusya-server into tmpfs on start,
 ## so run the server with -agent_dir bin. One ssh session, one password.
-##   make deploy-agent DEVICE=root@192.168.31.190 SERVER=ws://<pc-ip>:8080/v1/stream TOKEN=secret
+##   make deploy-agent DEVICE=root@192.168.1.50 SERVER=ws://<pc-ip>:8080/v1/stream TOKEN=secret
 ## SERVER/TOKEN update /etc/conf.d/marusya-agent; other settings there are kept.
 deploy-agent:
 	@test -n "$(SERVER)" || { echo "set SERVER=ws://<server-ip>:8080/v1/stream"; exit 1; }
@@ -60,7 +60,7 @@ push-agent: agent
 		< $(BIN)/marusya-agent-linux-$(AGENT_ARCH)
 
 ## try-agent: upload and run the agent in the foreground (Ctrl-C to stop).
-##   make try-agent DEVICE=root@192.168.31.190 SERVER=ws://<server-ip>:8080/v1/stream TOKEN=secret
+##   make try-agent DEVICE=root@192.168.1.50 SERVER=ws://<server-ip>:8080/v1/stream TOKEN=secret
 try-agent: push-agent
 	@test -n "$(SERVER)" || { echo "set SERVER=ws://<server-ip>:8080/v1/stream"; exit 1; }
 	ssh -t $(DEVICE) '$(DEVICE_DIR)/marusya-agent -server $(SERVER) -token "$(TOKEN)" -log_level debug'

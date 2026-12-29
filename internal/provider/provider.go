@@ -215,6 +215,15 @@ func (k EventKind) String() string {
 	return "unknown"
 }
 
+// TurnMetrics carries optional per-stage latencies measured by a provider
+// (such as pipeline STT, time-to-first-token, LLM, and TTS durations).
+type TurnMetrics struct {
+	STTMS  int64
+	TTFTMS int64
+	LLMMS  int64
+	TTSMS  int64
+}
+
 // Event is a single piece of model output.
 type Event struct {
 	Kind         EventKind
@@ -222,6 +231,7 @@ type Event struct {
 	Text         string
 	ToolCalls    []ToolCall
 	CancelledIDs []string
+	Metrics      *TurnMetrics
 }
 
 // ToolCall is a function call requested by the model.

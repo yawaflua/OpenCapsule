@@ -2,8 +2,8 @@
 # The agent binary is downloaded from MARUSYA_SERVER into MARUSYA_AGENT_DIR
 # (tmpfs) on every start; run marusya-server with -agent_dir.
 
-# Set by `make deploy-agent SERVER=...`, e.g. ws://192.168.31.10:8080/v1/stream
-MARUSYA_SERVER=ws://192.168.31.102:8080/v1/stream
+# Set by `make deploy-agent SERVER=...`, e.g. ws://192.168.1.10:8080/v1/stream
+MARUSYA_SERVER=ws://192.168.1.10:8080/v1/stream
 # The server's shared token, or the speaker's own token from the web panel
 # (Колонки → Профиль колонки → Новый токен).
 MARUSYA_AUTH_TOKEN=secret

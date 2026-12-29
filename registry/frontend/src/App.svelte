@@ -14,6 +14,7 @@
   import Notifications from './pages/Notifications.svelte'
   import Moderation from './pages/Moderation.svelte'
   import Profile from './pages/Profile.svelte'
+  import Stats from './pages/Stats.svelte'
   import NotFound from './pages/NotFound.svelte'
   import { t } from './lib/i18n'
 
@@ -37,6 +38,8 @@
     {#key path}
       {#if path === '/'}
         <Discover/>
+      {:else if path === '/stats'}
+        <Stats/>
       {:else if path === '/projects' && $session}
         <MyProjects/>
       {:else if path === '/new-project' && $session}

@@ -131,3 +131,31 @@ export interface SessionState {
   user: User
   tokens: TokenPair
 }
+
+export interface TelemetryBucket {
+  name: string
+  count: number
+}
+
+export interface TelemetryWindowStats {
+  active_servers: number
+  total_speakers: number
+  speaker_models: TelemetryBucket[]
+  speaker_boards: TelemetryBucket[]
+  speaker_socs: TelemetryBucket[]
+  providers: TelemetryBucket[]
+  stt_kinds: TelemetryBucket[]
+  tts_kinds: TelemetryBucket[]
+  kws_modes: TelemetryBucket[]
+  server_versions: TelemetryBucket[]
+  agent_versions: TelemetryBucket[]
+  server_os_arch: TelemetryBucket[]
+  catalog_plugins: TelemetryBucket[]
+}
+
+export interface TelemetryStats {
+  generated_at: string
+  last_7d: TelemetryWindowStats
+  last_30d: TelemetryWindowStats
+}
+

@@ -53,7 +53,7 @@ services:
         max-size: 10m
         max-file: "3"
 
-  # Wake word spotter: "антон", "אנטון", ... set in the web panel.
+  # Wake word spotter: "маруся", ... set in the web panel.
   # Started only with: docker compose --profile wake up -d
   # (and MARUSYA_WAKE_URL=ws://marusya-wake:2700 in configs/server.env).
   marusya-wake:
@@ -64,7 +64,7 @@ services:
     container_name: marusya-wake
     restart: unless-stopped
     environment:
-      # Whisper model for Hebrew and other non-Cyrillic words: tiny, base,
+      # Whisper model for non-Cyrillic words: tiny, base,
       # small (default), medium, or a CTranslate2 model from Hugging Face.
       WHISPER_MODEL: ${WHISPER_MODEL:-small}
       # Fewer false wakes: higher confidence (0..1) and a longer hold of the
