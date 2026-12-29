@@ -181,6 +181,15 @@ package_plugin() {
           ;;
       esac
       ;;
+    kws)
+      if [[ ! -x "${src}/build/kws" ]]; then
+        "${src}/build.sh"
+      fi
+      cp "${src}/build/kws" "${stage}/kws"
+      chmod 0755 "${stage}/kws"
+      cp "${src}/run.sh" "${stage}/run.sh"
+      chmod 0755 "${stage}/run.sh"
+      ;;
     *)
       echo "unknown plugin: $id" >&2
       return 1

@@ -30,13 +30,15 @@ type pluginManifest struct {
 	Description string          `json:"description"`
 	Server      json.RawMessage `json:"server"`
 	Agent       json.RawMessage `json:"agent"`
+	WakeWord    json.RawMessage `json:"wakeword"`
 	Readme      string          `json:"-"`
 }
 
 // environment is where the plugin runs, by the sides set in plugin.json.
 func (m pluginManifest) environment() models.PluginEnvironment {
 	server := len(m.Server) > 0 && string(m.Server) != "null"
-	agent := len(m.Agent) > 0 && string(m.Agent) != "null"
+	agent := (len(m.Agent) > 0 && string(m.Agent) != "null") ||
+		(len(m.WakeWord) > 0 && string(m.WakeWord) != "null")
 	switch {
 	case server && agent:
 		return models.PluginEnvironmentBoth

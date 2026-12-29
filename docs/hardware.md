@@ -108,7 +108,7 @@ dbus-monitor --system "sender='ru.marusya.Agent'"
 
 ### На колонке
 
-Агент поддерживает контракт `-wake_command`: внешний процесс читает сырой PCM из `stdin` и печатает строку при срабатывании (пример на openWakeWord — в [scripts/wakeword/](../scripts/wakeword), встроенный KWS — в [deploy/kws/README.md](../deploy/kws/README.md)).
+Агент поддерживает контракт `-wake_command` и `wakeword`-плагины: внешний процесс читает сырой PCM из `stdin` и печатает строку при срабатывании (пример на openWakeWord — в [scripts/wakeword/](../scripts/wakeword), плагин KWS — в [examples/plugins/kws/README.md](../examples/plugins/kws/README.md)).
 
 ## Несколько колонок: профили и отдельные токены
 

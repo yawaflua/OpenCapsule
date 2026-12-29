@@ -356,6 +356,8 @@ func (s *Server) registerPluginAPI() {
 	s.mux.HandleFunc("POST /panel/api/plugins/{id}/enabled", s.panelAPI(s.handleEnablePlugin))
 	s.mux.HandleFunc("POST /panel/api/plugins/{id}/restart", s.panelAPI(s.handleRestartPlugin))
 	s.mux.HandleFunc("PUT /panel/api/plugins/{id}/config", s.panelAPI(s.handlePluginConfig))
+	s.mux.HandleFunc("POST /panel/api/plugins/{id}/assets/{name...}", s.panelAPI(s.handlePluginAssetUpload))
+	s.mux.HandleFunc("DELETE /panel/api/plugins/{id}/assets/{name...}", s.panelAPI(s.handlePluginAssetDelete))
 	s.mux.HandleFunc("GET /panel/api/plugins/{id}/pages/{page}", s.panelAPI(s.handlePluginPage))
 	s.mux.HandleFunc("POST /panel/api/plugins/{id}/pages/{page}/action", s.panelAPI(s.handlePluginPageAction))
 	s.mux.HandleFunc("POST /panel/api/plugins/{id}/proxy", s.panelAPI(s.handlePluginProxy))
@@ -367,6 +369,9 @@ type pluginsState struct {
 	Dir     string          `json:"dir,omitempty"`
 	Plugins []plugin.Status `json:"plugins"`
 	Errors  []string        `json:"errors"`
+	// SpeakerPlugins lists catalog plugins assigned to speakers, with their
+	// shared config and uploaded assets.
+	SpeakerPlugins []speakerPluginStatus `json:"speaker_plugins"`
 	// Devices lists the plugin functions of each connected speaker.
 	Devices []devicePlugins `json:"devices"`
 	// Catalog is the address of the plugin catalog, empty if off.
@@ -383,13 +388,20 @@ type devicePlugins struct {
 	Catalog bool `json:"catalog"`
 	// FromCatalog are the catalog plugins the speaker should run.
 	FromCatalog []models.CatalogPlugin `json:"from_catalog"`
+	// LocalWake reports the speaker's local wake word detector state, if any.
+	LocalWake *models.LocalWakeState `json:"local_wake,omitempty"`
 	// Outdated means the agent is not the server's build, so a missing
 	// feature may be its age rather than its settings.
 	Outdated bool `json:"outdated,omitempty"`
 }
 
 func (s *Server) pluginsState() pluginsState {
-	st := pluginsState{Plugins: []plugin.Status{}, Errors: []string{}, Devices: []devicePlugins{}}
+	st := pluginsState{
+		Plugins:        []plugin.Status{},
+		Errors:         []string{},
+		SpeakerPlugins: s.speakerPluginStatuses(),
+		Devices:        []devicePlugins{},
+	}
 	if s.plugins != nil {
 		st.Enabled, st.Dir = true, s.cfg.PluginsDir
 		if l := s.plugins.List(); l != nil {
@@ -407,6 +419,7 @@ func (s *Server) pluginsState() pluginsState {
 			Tools:       append([]models.PluginTool{}, d.hello.PluginTools...),
 			Catalog:     d.supportsFeature(models.FeatureCatalogPlugins),
 			FromCatalog: s.catalogPluginsFor(d.hello.DeviceID),
+			LocalWake:   d.localWakeSnapshot(),
 			Outdated:    d.outdated(),
 		}
 		st.Devices = append(st.Devices, dp)
@@ -471,7 +484,7 @@ func (s *Server) handleRestartPlugin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePluginConfig(w http.ResponseWriter, r *http.Request) {
-	if s.plugins == nil {
+	if s.plugins == nil && s.cfg.PluginsDir == "" {
 		writeError(w, http.StatusConflict, errNoPlugins)
 		return
 	}
@@ -479,7 +492,27 @@ func (s *Server) handlePluginConfig(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &cfg) {
 		return
 	}
-	if s.pluginError(w, s.plugins.SetConfig(r.PathValue("id"), cfg)) {
+	id := r.PathValue("id")
+	updated := false
+	if s.plugins != nil {
+		err := s.plugins.SetConfig(id, cfg)
+		if err == nil {
+			updated = true
+		} else if !errors.Is(err, plugin.ErrUnknown) {
+			s.pluginError(w, err)
+			return
+		}
+	}
+	spkFound, spkErr := s.setSpeakerPluginConfig(id, cfg)
+	if spkErr != nil {
+		writeError(w, http.StatusBadRequest, spkErr)
+		return
+	}
+	if spkFound {
+		updated = true
+	}
+	if !updated {
+		s.pluginError(w, plugin.ErrUnknown)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.pluginsState())

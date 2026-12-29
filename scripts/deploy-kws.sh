@@ -11,10 +11,10 @@
 # tmpfs automatically on every reboot. Use this script only for manual testing
 # or speakers with persistent writable storage (set KWS_DIR accordingly).
 #
-# Prereqs: deploy/kws/build.sh has produced deploy/kws/build/kws, and the
-# current marusya-agent (with JSON spotter support) is deployed on the speaker.
+# Prereqs: examples/plugins/kws/build.sh has produced examples/plugins/kws/build/kws,
+# and the current marusya-agent is deployed on the speaker.
 #
-# Model lookup: $CAPSULE_KWS_MODEL, deploy/kws/model.bin.
+# Model lookup: $CAPSULE_KWS_MODEL, examples/plugins/kws/model.bin.
 set -eu
 
 if [ -z "${DEVICE:-}" ]; then
@@ -23,15 +23,15 @@ if [ -z "${DEVICE:-}" ]; then
 fi
 
 cd "$(dirname "$0")/.."
-KWS_BIN=${KWS_BIN:-deploy/kws/build/kws}
+KWS_BIN=${KWS_BIN:-examples/plugins/kws/build/kws}
 KWS_DIR=${KWS_DIR:-/tmp/marusya/kws}
 
 KWS_MODEL=${CAPSULE_KWS_MODEL:-}
-if [ -z "$KWS_MODEL" ] && [ -f deploy/kws/model.bin ]; then
-	KWS_MODEL=deploy/kws/model.bin
+if [ -z "$KWS_MODEL" ] && [ -f examples/plugins/kws/model.bin ]; then
+	KWS_MODEL=examples/plugins/kws/model.bin
 fi
 
-[ -x "$KWS_BIN" ] || { echo "error: $KWS_BIN missing - run deploy/kws/build.sh first" >&2; exit 1; }
+[ -x "$KWS_BIN" ] || { echo "error: $KWS_BIN missing - run examples/plugins/kws/build.sh first" >&2; exit 1; }
 [ -n "$KWS_MODEL" ] && [ -f "$KWS_MODEL" ] || {
 	echo "error: model.bin not found (set CAPSULE_KWS_MODEL=/path/to/model.bin)" >&2; exit 1; }
 

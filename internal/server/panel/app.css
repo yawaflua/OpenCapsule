@@ -493,6 +493,10 @@ body:not(.tunable) .tunable { display: none; }
 .catalog-search { display: flex; gap: 8px; margin-top: 12px; }
 .catalog-search input { flex: 1 1 auto; min-width: 0; }
 .catalog-speakers { flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.plugin-assets { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.plugin-asset { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 8px; background: var(--md-surface-container-low, rgba(255,255,255,0.04)); }
+.plugin-asset small { flex: 1 1 200px; }
+.plugin-asset .btn { cursor: pointer; }
 .catalog-speaker { gap: 6px; align-items: center; }
 .badge[title] { cursor: help; }
 

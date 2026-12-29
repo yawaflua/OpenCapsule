@@ -44,24 +44,50 @@ func (a *Agent) kwsDir() string {
 	return "/tmp/marusya/kws"
 }
 
-// applyKWS reacts to the KWS offer in Ready: enabled downloads the
-// spotter files and starts the local detector, disabled stops it. The
-// download runs in the background; failures are logged and retried on
-// the next reconnect.
-func (a *Agent) applyKWS(ctx context.Context, info *models.KWSInfo) {
-	if a.cfg.KWSSwitch == nil {
-		return
-	}
-
+func (a *Agent) cancelKWSDownload() {
 	a.kwsMu.Lock()
 	if a.kwsCancel != nil {
 		a.kwsCancel()
 		a.kwsCancel = nil
 	}
-	if info == nil || !info.Enabled {
-		a.kwsMu.Unlock()
+	a.kwsMu.Unlock()
+}
+
+// applyKWS reacts to the deprecated KWS offer in Ready: enabled downloads the
+// spotter files and starts the local detector unless a wakeword plugin is
+// installed (plugins take priority over the legacy offer).
+func (a *Agent) applyKWS(ctx context.Context, info *models.KWSInfo) {
+	if a.cfg.KWSSwitch == nil {
+		return
+	}
+
+	var cp *models.KWSInfo
+	if info != nil {
+		v := *info
+		cp = &v
+	}
+	a.kwsMu.Lock()
+	a.kwsOffer = cp
+	a.kwsCtx = ctx
+	a.kwsMu.Unlock()
+
+	if _, hasPlugin := a.wakeWordPlugin(); hasPlugin {
+		a.cancelKWSDownload()
+		return
+	}
+	if cp == nil || !cp.Enabled {
+		a.cancelKWSDownload()
 		a.cfg.KWSSwitch.Set(nil, "")
 		return
+	}
+	a.startKWSDownload(ctx, cp)
+}
+
+func (a *Agent) startKWSDownload(ctx context.Context, info *models.KWSInfo) {
+	a.kwsMu.Lock()
+	if a.kwsCancel != nil {
+		a.kwsCancel()
+		a.kwsCancel = nil
 	}
 	dctx, cancel := context.WithTimeout(ctx, kwsDownloadTimeout)
 	a.kwsCancel = cancel
@@ -80,6 +106,9 @@ func (a *Agent) applyKWS(ctx context.Context, info *models.KWSInfo) {
 			return
 		}
 		if dctx.Err() != nil {
+			return
+		}
+		if _, hasPlugin := a.wakeWordPlugin(); hasPlugin {
 			return
 		}
 		a.cfg.KWSSwitch.Set(

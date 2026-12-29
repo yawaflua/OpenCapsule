@@ -272,6 +272,7 @@ func New(cfg Config) *Server {
 	}
 	if cfg.PluginsDir != "" {
 		s.mux.HandleFunc("GET /v1/plugins/{id}", s.handleSpeakerPlugin)
+		s.mux.HandleFunc("GET /v1/plugins/{id}/assets/{name...}", s.handleSpeakerPluginAsset)
 	}
 	s.mux.HandleFunc("POST /v1/ask", s.handleAsk)
 	s.mux.HandleFunc("GET "+media.Path, s.handleMedia)

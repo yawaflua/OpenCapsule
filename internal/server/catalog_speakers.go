@@ -43,6 +43,7 @@ const (
 	speakersDir     = ".speakers"
 	speakerArchive  = "plugin.zip"
 	speakerManifest = "speaker.json"
+	speakerAssets   = "assets"
 )
 
 // pluginIDRe matches the plugin ids the server serves to speakers.
@@ -51,8 +52,27 @@ var pluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 // speakerPlugin is what speaker.json records.
 type speakerPlugin struct {
 	plugin.CatalogInstall
+	Name        string             `json:"name,omitempty"`
+	Description string             `json:"description,omitempty"`
+	WakeWord    bool               `json:"wakeword,omitempty"`
+	DefaultCfg  json.RawMessage    `json:"default_config,omitempty"`
+	Config      json.RawMessage    `json:"config,omitempty"`
+	AssetSpecs  []plugin.AssetSpec `json:"asset_specs,omitempty"`
 	// Devices are the speakers that should run the plugin.
 	Devices []string `json:"devices"`
+}
+
+// speakerPluginStatus describes a speaker-side catalog plugin in the web panel
+// (including its shared config and uploaded assets).
+type speakerPluginStatus struct {
+	ID          string               `json:"id"`
+	Name        string               `json:"name,omitempty"`
+	Version     string               `json:"version,omitempty"`
+	Description string               `json:"description,omitempty"`
+	WakeWord    bool                 `json:"wakeword,omitempty"`
+	Devices     []string             `json:"devices"`
+	Config      json.RawMessage      `json:"config,omitempty"`
+	Assets      []plugin.AssetStatus `json:"assets,omitempty"`
 }
 
 var (
@@ -66,6 +86,9 @@ func (s *Server) registerSpeakerCatalogAPI() {
 }
 
 func (s *Server) speakerRoot() string { return filepath.Join(s.cfg.PluginsDir, speakersDir) }
+func (s *Server) speakerAssetDir(id string) string {
+	return filepath.Join(s.speakerRoot(), id, speakerAssets)
+}
 
 // speakerPlugins returns the catalog plugins for speakers, by id.
 func (s *Server) speakerPlugins() map[string]speakerPlugin {
@@ -82,6 +105,29 @@ func (s *Server) speakerPlugins() map[string]speakerPlugin {
 			out[e.Name()] = sp
 		}
 	}
+	return out
+}
+
+func (s *Server) speakerPluginStatuses() []speakerPluginStatus {
+	all := s.speakerPlugins()
+	out := make([]speakerPluginStatus, 0, len(all))
+	for id, sp := range all {
+		var cfg json.RawMessage
+		if len(sp.DefaultCfg) > 0 || len(sp.Config) > 0 {
+			cfg = plugin.MergeConfig(sp.DefaultCfg, sp.Config)
+		}
+		out = append(out, speakerPluginStatus{
+			ID:          id,
+			Name:        sp.Name,
+			Version:     sp.Version,
+			Description: sp.Description,
+			WakeWord:    sp.WakeWord,
+			Devices:     slices.Clone(sp.Devices),
+			Config:      cfg,
+			Assets:      plugin.InspectAssets(s.speakerAssetDir(id), sp.AssetSpecs),
+		})
+	}
+	slices.SortFunc(out, func(a, b speakerPluginStatus) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
 
@@ -126,10 +172,23 @@ func (s *Server) catalogPluginsFor(device string) []models.CatalogPlugin {
 		if !slices.Contains(sp.Devices, device) {
 			continue
 		}
-		out = append(out, models.CatalogPlugin{
+		cp := models.CatalogPlugin{
 			ID: id, Version: sp.Version, SHA512: sp.SHA512, Path: "/v1/plugins/" + id,
-			ProjectID: sp.ProjectID, Catalog: sp.Catalog,
-		})
+			ProjectID: sp.ProjectID, Catalog: sp.Catalog, WakeWord: sp.WakeWord,
+		}
+		if len(sp.DefaultCfg) > 0 || len(sp.Config) > 0 {
+			cp.Config = plugin.MergeConfig(sp.DefaultCfg, sp.Config)
+		}
+		for _, a := range plugin.InspectAssets(s.speakerAssetDir(id), sp.AssetSpecs) {
+			if a.Present && a.SHA256 != "" {
+				cp.Assets = append(cp.Assets, models.CatalogAsset{
+					Name:   a.Name,
+					SHA256: a.SHA256,
+					Path:   "/v1/plugins/" + id + "/assets/" + a.Name,
+				})
+			}
+		}
+		out = append(out, cp)
 	}
 	slices.SortFunc(out, func(a, b models.CatalogPlugin) int { return strings.Compare(a.ID, b.ID) })
 	return out
@@ -205,12 +264,18 @@ func (s *Server) handleSpeakerInstall(w http.ResponseWriter, r *http.Request) {
 	id, err := s.installForSpeaker(ctx, req.ProjectID, device)
 	if err != nil {
 		s.cfg.Logger.Warn("speaker plugin install", "project", req.ProjectID, "device", device, "err", err)
-		writeError(w, http.StatusBadGateway, err)
+		code := http.StatusBadGateway
+		if errors.Is(err, errWakeWordConflict) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err)
 		return
 	}
 	s.cfg.Logger.Info("plugin from the catalog assigned to a speaker", "plugin", id, "device", device)
 	writeJSON(w, http.StatusOK, s.pluginsState())
 }
+
+var errWakeWordConflict = errors.New("на колонке уже установлен другой плагин ключевого слова")
 
 // installForSpeaker downloads the latest version of a project for the
 // speakers and adds device to the speakers that run it. Speakers that
@@ -240,9 +305,17 @@ func (s *Server) installForSpeaker(ctx context.Context, projectID, device string
 	if !pluginIDRe.MatchString(man.ID) {
 		return "", fmt.Errorf("недопустимый id плагина %q", man.ID)
 	}
+	isWakeWord := man.WakeWordSpec() != nil
 
 	s.catmu.Lock()
 	defer s.catmu.Unlock()
+	if isWakeWord {
+		for otherID, other := range s.speakerPlugins() {
+			if otherID != man.ID && other.WakeWord && slices.Contains(other.Devices, device) {
+				return "", fmt.Errorf("%w (%s): сначала удалите его с этой колонки", errWakeWordConflict, otherID)
+			}
+		}
+	}
 	dir := filepath.Join(s.speakerRoot(), man.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -255,6 +328,11 @@ func (s *Server) installForSpeaker(ctx context.Context, projectID, device string
 		ProjectID: projectID, Slug: man.ID, Version: latest.Version, SHA512: sum,
 		Catalog: s.cfg.PluginRegistry, InstalledAt: time.Now().UTC(),
 	}
+	sp.Name = man.Name
+	sp.Description = man.Description
+	sp.WakeWord = isWakeWord
+	sp.DefaultCfg = man.Config
+	sp.AssetSpecs = man.Assets
 	if !slices.Contains(sp.Devices, device) {
 		sp.Devices = append(sp.Devices, device)
 	}
@@ -281,7 +359,7 @@ func checkSpeakerArchive(archive []byte) (plugin.Manifest, error) {
 	if err != nil {
 		return plugin.Manifest{}, fmt.Errorf("plugin.json в архиве: %w", err)
 	}
-	if man.Agent == nil {
+	if !man.HasAgentSide() {
 		return plugin.Manifest{}, errServerOnly
 	}
 	return man, nil
@@ -355,4 +433,38 @@ func (s *Server) handleSpeakerPlugin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", "attachment; filename="+url.PathEscape(id)+".zip")
 	w.Write(archive)
+}
+
+// handleSpeakerPluginAsset serves a user-uploaded plugin asset file to
+// speakers that have the plugin assigned.
+func (s *Server) handleSpeakerPluginAsset(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizedDevice(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	if !pluginIDRe.MatchString(id) || !plugin.ValidAssetName(name) {
+		http.NotFound(w, r)
+		return
+	}
+	s.catmu.Lock()
+	sp, ok := s.readSpeakerPlugin(id)
+	s.catmu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.authorized(r) {
+		if dev, _ := s.deviceForToken(bearerToken(r)); !slices.Contains(sp.Devices, dev) {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	if _, declared := plugin.AssetSpecByName(sp.AssetSpecs, name); !declared {
+		http.NotFound(w, r)
+		return
+	}
+	path := filepath.Join(s.speakerAssetDir(id), filepath.FromSlash(name))
+	s.serveKWSFile(w, r, path, "plugin asset "+id+"/"+name)
 }

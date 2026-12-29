@@ -31,7 +31,7 @@ MARUSYA_VOLUME_CMD=
 
 # Keyword spotter: reads 16 kHz mono S16LE on stdin, prints a line per hit.
 # Plain lines are the keyword; JSON {"event":"detection",...} lines also
-# count (ready/score heartbeats are ignored) — see deploy/kws for the
+# count (ready/score heartbeats are ignored) — see examples/plugins/kws for the
 # on-device capsule-kws spotter. Setting this takes precedence over
 # server-managed on-device KWS.
 MARUSYA_WAKE_COMMAND=

@@ -37,6 +37,7 @@ import (
 
 // fakeCatalog serves one project of the plugin catalog API.
 type fakeCatalog struct {
+	slug        string
 	version     string
 	environment string
 	archive     []byte
@@ -46,15 +47,16 @@ type fakeCatalog struct {
 func (c *fakeCatalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sum := sha512.Sum512(c.archive)
 	real := hex.EncodeToString(sum[:])
+	slug := cmp.Or(c.slug, "hello")
 	switch r.URL.Path {
 	case "/v1/projects:search":
 		json.NewEncoder(w).Encode(map[string]any{"projects": []any{map[string]any{"project": map[string]any{
-			"id": "p1", "slug": "hello", "name": "Привет", "description": "d", "latest_version": c.version,
+			"id": "p1", "slug": slug, "name": "Привет", "description": "d", "latest_version": c.version,
 		}}}})
 	case "/v1/projects/p1/versions":
 		json.NewEncoder(w).Encode(map[string]any{"versions": []any{map[string]any{
 			"id": "v1", "version": c.version, "sha512": real,
-			"metadata": map[string]any{"slug": "hello", "environment": c.environment},
+			"metadata": map[string]any{"slug": slug, "environment": c.environment},
 		}}})
 	case "/v1/projects/id/p1/versions/v1:download":
 		w.Header().Set("X-Checksum-Sha512", cmp.Or(c.checksum, real))

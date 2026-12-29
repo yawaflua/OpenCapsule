@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yawaflua/marusya-gemini/internal/metrics"
@@ -85,9 +86,11 @@ type deviceSession struct {
 	wake            *wake.Stream // spotter stream for the wake word, see runWake
 	wakeState       string
 	wakeKick        chan struct{}
-	alarmKick       chan struct{} // the alarms changed, see runAlarms
-	ask             *pendingAsk   // an announcement being delivered, see ask.go
-	reconnectReason string        // close conn once idle so the speaker re-hellos
+	localWakeActive atomic.Bool            // mirrors localWake.Active for lock-free serverWake()
+	localWake       *models.LocalWakeState // guarded by mu
+	alarmKick       chan struct{}          // the alarms changed, see runAlarms
+	ask             *pendingAsk            // an announcement being delivered, see ask.go
+	reconnectReason string                 // close conn once idle so the speaker re-hellos
 
 	// heard and said accumulate the transcripts of the current turn, which
 	// are logged as one line each when it completes.
@@ -134,6 +137,9 @@ type DeviceInfo struct {
 	// Wake is the state of server-side wake word spotting: "off", "on" or
 	// "unavailable"; empty if the server cannot do it for this device.
 	Wake string `json:"wake,omitempty"`
+	// LocalWake reports the on-device wake word detector status reported by
+	// the agent (via Hello or TypeLocalWake).
+	LocalWake *models.LocalWakeState `json:"local_wake,omitempty"`
 	// AgentVersion is the build of the agent; empty for agents that are
 	// too old to report it.
 	AgentVersion string `json:"agent_version,omitempty"`
@@ -147,6 +153,41 @@ type DeviceInfo struct {
 	Stats *models.DeviceStats `json:"stats,omitempty"`
 	// LastTurnTiming holds the latencies of the most recent completed turn.
 	LastTurnTiming *metrics.TurnTiming `json:"last_turn_timing,omitempty"`
+}
+
+func (d *deviceSession) localWakeSnapshot() *models.LocalWakeState {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.localWake == nil {
+		return nil
+	}
+	cp := *d.localWake
+	return &cp
+}
+
+func (d *deviceSession) onLocalWake(st *models.LocalWakeState) {
+	if st == nil {
+		return
+	}
+	cp := *st
+	d.mu.Lock()
+	prev := d.localWake
+	changed := prev == nil || *prev != cp
+	d.localWake = &cp
+	d.mu.Unlock()
+	prevActive := d.localWakeActive.Swap(cp.Active)
+	if prevActive != cp.Active {
+		d.kickWake()
+	}
+	if changed {
+		d.log.Info("device local wake word state", "active", cp.Active, "source", cp.Source, "err", cp.Error)
+		if cp.Error != "" {
+			d.srv.events.publish(Event{Kind: EventError, Session: d.id, Device: d.hello.DeviceID,
+				Error: "локальное ключевое слово: " + cp.Error})
+		}
+		d.srv.events.devicesChanged()
+		d.srv.events.publish(Event{Kind: EventPlugins})
+	}
 }
 
 func (d *deviceSession) info() DeviceInfo {
@@ -171,6 +212,11 @@ func (d *deviceSession) info() DeviceInfo {
 	if d.serverWake() {
 		wakeState = d.wakeState
 	}
+	var localWakePtr *models.LocalWakeState
+	if d.localWake != nil {
+		cp := *d.localWake
+		localWakePtr = &cp
+	}
 	var statsPtr *models.DeviceStats
 	if st, ok := d.srv.metrics.DeviceStats(d.hello.DeviceID); ok {
 		statsPtr = &st
@@ -182,6 +228,7 @@ func (d *deviceSession) info() DeviceInfo {
 	return DeviceInfo{
 		Effective:      d.effective(),
 		Wake:           wakeState,
+		LocalWake:      localWakePtr,
 		Session:        d.id,
 		DeviceID:       d.hello.DeviceID,
 		Remote:         d.remote,
@@ -222,7 +269,7 @@ func (d *deviceSession) run(ctx context.Context) error {
 	d.srv.register(d)
 	defer d.srv.unregister(d)
 	go d.conn.KeepAlive(ctx, pingInterval)
-	if d.serverWake() {
+	if d.serverWakeCapable() {
 		go d.runWake(ctx)
 	}
 	if d.supportsFeature(models.FeatureAlarms) {
@@ -273,6 +320,11 @@ func (d *deviceSession) handshake(ctx context.Context) error {
 		return err
 	}
 	d.hello = h
+	if h.LocalWake != nil {
+		cp := *h.LocalWake
+		d.localWake = &cp
+		d.localWakeActive.Store(cp.Active)
+	}
 	d.vad = d.cfg.ServerVAD && provider.SupportsServerVAD(d.cfg.Provider)
 	d.format = d.cfg.Provider.OutputFormat()
 	d.log = d.log.With("device", h.DeviceID)
@@ -344,6 +396,8 @@ func (d *deviceSession) onMessage(m *models.Message) {
 	case models.TypeStats:
 		d.srv.metrics.UpdateDeviceStats(d.hello.DeviceID, *m.Stats)
 		d.srv.events.devicesChanged()
+	case models.TypeLocalWake:
+		d.onLocalWake(m.LocalWake)
 	default:
 		d.log.Warn("unexpected message", "type", m.Type)
 	}

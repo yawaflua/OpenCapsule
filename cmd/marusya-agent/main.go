@@ -374,17 +374,22 @@ func run() error {
 			log.Info("touch panel not found", "err", err)
 		}
 	}
-	var kwsSwitch *wwexec.Switchable
+	var (
+		kwsSwitch  *wwexec.Switchable
+		staticWake *wwexec.Detector
+	)
 	if *wakeCommand != "" {
-		detectors = append(detectors, &wwexec.Detector{
+		staticWake = &wwexec.Detector{
 			Command:  strings.Fields(*wakeCommand),
 			Cooldown: *wakeCooldown,
 			Logger:   log,
-		})
+		}
+		detectors = append(detectors, staticWake)
 	} else {
-		// Server-managed on-device kws spotter, switched at runtime by the
-		// server's KWS offer in Ready (see agent.applyKWS); skipped when a
-		// static -wake_command is configured so two spotters never run at once.
+		// Dynamic on-device wake word detector, driven by installed wakeword
+		// plugins (highest priority) or the deprecated Ready.KWS offer; skipped
+		// when a static -wake_command is configured so two spotters never run
+		// at once.
 		kwsSwitch = wwexec.NewSwitchable(*wakeCooldown, log)
 	}
 	if *buttonDevice != "" {
@@ -466,6 +471,11 @@ func run() error {
 
 		OnConnected: onConnected,
 	}, log, deps)
+	if staticWake != nil {
+		staticWake.OnState = func(active bool, errMsg string) {
+			a.ReportLocalWake(active, "exec", errMsg)
+		}
+	}
 	if plugins != nil {
 		plugins.start(ctx, a)
 		log.Info("plugins", "dir", *pluginsDir, "tools", len(plugins.Tools()))
